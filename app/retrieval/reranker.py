@@ -11,6 +11,12 @@ def rerank(
     results: list[tuple],
     top_k: int | None = None,
 ) -> list[tuple]:
+    """Re-score `(chunk, rrf_score)` candidates with a cross-encoder.
+
+    Pairs the query with each chunk, scores them, sorts descending, and trims
+    to `top_k` when provided. Returns `(content, source, chunk_index,
+    rerank_score)` tuples.
+    """
 
     if not results:
         return []

@@ -12,6 +12,12 @@ def store_document(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ):
+    """Load, chunk, embed, and insert a document into document_chunks.
+
+    `file_path` is stored as `source`; `tenant_id` and `document_type` are
+    written alongside every chunk. Commits on success and rolls back on error.
+    """
+
     text = load_document(file_path)
     chunks = chunk_text(text)
 
@@ -65,6 +71,8 @@ def store_document(
 
 
 def parse_args(argv=None):
+    """Parse CLI arguments for document ingestion."""
+
     parser = argparse.ArgumentParser(
         description="Ingest a document into the RAG vector store.",
     )
@@ -95,6 +103,8 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    """CLI entry point: validate arguments and ingest the requested file."""
+
     args = parse_args(argv)
 
     if args.document_type is not None and len(args.document_type) > 50:

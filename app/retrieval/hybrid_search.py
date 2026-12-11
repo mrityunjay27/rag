@@ -1,4 +1,4 @@
-from app.retrieval.search import search
+from app.retrieval.vector_search import vector_search
 from app.retrieval.keyword_search import keyword_search
 
 
@@ -7,6 +7,14 @@ def reciprocal_rank_fusion(
     keyword_results: list[tuple],
     k: int = 60,
 ) -> list[tuple]:
+    """Fuse two ranked result lists with Reciprocal Rank Fusion.
+
+    Chunks are keyed by `(source, chunk_index)`. Each chunk scores
+    `sum(1 / (k + rank))` across both lists; higher `k` flattens rank
+    differences. Returned order is descending by RRF score.
+
+    Returns `(chunk, rrf_score)` pairs.
+    """
 
     scores = {}
     documents = {}
@@ -67,8 +75,14 @@ def hybrid_search(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ) -> list[tuple]:
+    """Run vector + keyword search and fuse results with RRF.
 
-    vector_results = search(
+    Applies the same `source`, `tenant_id`, and `document_type` filters to
+    both branches, then returns up to `2 * top_k` unique `(chunk, rrf_score)`
+    candidates (not yet trimmed to `top_k`).
+    """
+
+    vector_results = vector_search(
         query=query,
         top_k=top_k,
         similarity_threshold=similarity_threshold,

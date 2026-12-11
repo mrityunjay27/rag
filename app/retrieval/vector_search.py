@@ -5,7 +5,7 @@ from app.embeddings.embedder import generate_embedding
 from app.retrieval.filters import build_metadata_filters
 
 
-def search(
+def vector_search(
     query: str,
     top_k: int = 2,
     similarity_threshold: float = 0.5,
@@ -13,6 +13,14 @@ def search(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ):
+    """Vector similarity search over document_chunks using pgvector.
+
+    Embeds the query and returns up to `top_k` chunks whose cosine similarity
+    meets `similarity_threshold`, optionally restricted by `source`,
+    `tenant_id`, and `document_type`.
+
+    Returns tuples: (content, source, chunk_index, similarity).
+    """
 
     # Generate embedding for the user's query
     query_embedding = generate_embedding(query)
@@ -95,7 +103,7 @@ if __name__ == "__main__":
 
     for query in queries:
 
-        results = search(
+        results = vector_search(
             query,
             similarity_threshold=0.3,
             source="data/documents/authentication.md",

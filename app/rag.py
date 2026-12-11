@@ -10,6 +10,7 @@ def resolve_citations(
     answer: str,
     results: list[tuple],
 ) -> str:
+    """Append a Sources section for each `[Source N]` citation in `answer`."""
 
     # The LLM can emit Unicode spaces (e.g. U+202F) inside citations,
     # so normalize horizontal whitespace to plain ASCII spaces.
@@ -50,6 +51,12 @@ def ask(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ):
+    """Run the full RAG pipeline: retrieve → rerank → build context → generate.
+
+    `source`, `tenant_id`, and `document_type` restrict retrieval. Returns the
+    generated answer with citations resolved to file and chunk metadata.
+    """
+
     print("\n")
     print("=" * 80)
     print("QUESTION")

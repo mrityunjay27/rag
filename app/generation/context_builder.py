@@ -1,4 +1,5 @@
 def build_context(results: list[tuple]) -> str:
+    """Format retrieved chunks as numbered `[Source N]` blocks for the LLM prompt."""
 
     context_parts = []
 

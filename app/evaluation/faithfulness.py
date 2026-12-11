@@ -17,6 +17,7 @@ def evaluate_faithfulness(
     context: str,
     generated_answer: str,
 ) -> bool:
+    """Return True if every claim in the generated answer is supported by the context."""
 
     prompt = f"""
 You are evaluating a RAG system.

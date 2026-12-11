@@ -1,4 +1,4 @@
-from app.retrieval.search import search
+from app.retrieval.vector_search import vector_search
 
 
 def calculate_reciprocal_rank(
@@ -6,8 +6,9 @@ def calculate_reciprocal_rank(
     expected_evidence: str,
     k: int,
 ) -> float:
+    """Return 1/rank of the first top-k chunk containing `expected_evidence`, else 0.0."""
 
-    results = search(
+    results = vector_search(
         query=query,
         top_k=k,
         similarity_threshold=0.0,

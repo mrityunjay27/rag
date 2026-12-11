@@ -10,6 +10,14 @@ def keyword_search(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ):
+    """Postgres full-text keyword search over document_chunks.
+
+    Matches `to_tsvector('english', content)` against
+    `websearch_to_tsquery('english', query)`, ranks with `ts_rank_cd`, and
+    applies the same metadata filters as vector_search.
+
+    Returns tuples: (content, source, chunk_index, score).
+    """
 
     connection = get_connection()
     cursor = connection.cursor()

@@ -1,4 +1,4 @@
-from app.retrieval.search import search
+from app.retrieval.vector_search import vector_search
 
 
 def calculate_recall_at_k(
@@ -6,8 +6,9 @@ def calculate_recall_at_k(
     expected_evidence: str,
     k: int,
 ) -> int:
+    """Return 1 if `expected_evidence` appears in any of the top-k chunks, else 0."""
 
-    results = search(
+    results = vector_search(
         query=query,
         top_k=k,
         similarity_threshold=0.0,

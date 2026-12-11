@@ -24,7 +24,7 @@ Hybrid + Rerank   Metrics           LLM Answer
 - **`filters.py`**: Builds shared metadata filter SQL
   - `build_metadata_filters(source, tenant_id, document_type)` returns parameterized `WHERE` conditions
   - Used by both the vector and keyword branches so they filter identically
-- **`search.py`**: Implements vector similarity search using pgvector
+- **`vector_search.py`**: Implements vector similarity search using pgvector (`vector_search()`)
   - Uses cosine distance (`<=>` operator in pgvector)
   - Converts similarity: `1 - cosine_distance` to get similarity score
   - Supports metadata filters (`source`, `tenant_id`, `document_type`), similarity threshold, and top_k
@@ -50,7 +50,7 @@ Hybrid + Rerank   Metrics           LLM Answer
 Metadata Filter → Hybrid Search (vector + keyword, RRF) → Reranking → Context Builder → LLM
 ```
 
-> **Status:** Metadata filtering, hybrid search, and reranking are integrated into `app/rag.py`. The evaluation runner still uses vector-only `search`, so the filtered/hybrid/reranked pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
+> **Status:** Metadata filtering, hybrid search, and reranking are integrated into `app/rag.py`. The evaluation runner still uses vector-only `vector_search`, so the filtered/hybrid/reranked pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
 
 ### 1.1 Metadata Filtering
 
@@ -261,7 +261,7 @@ This runs retrieval evaluation for k=[1, 2], computing:
 - Reciprocal Rank (per query + MRR@K overall)
 - Context Relevance@K (per query via LLM judge + overall percentage)
 
-> **Note:** The evaluation runner currently uses vector-only `search`. Hybrid search and reranking are integrated into `app/rag.py` but not yet part of the evaluation comparison.
+> **Note:** The evaluation runner currently uses vector-only `vector_search`. Hybrid search and reranking are integrated into `app/rag.py` but not yet part of the evaluation comparison.
 
 ### Reranker Smoke Test
 ```bash

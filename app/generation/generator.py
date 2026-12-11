@@ -17,6 +17,7 @@ def generate_answer(
     query: str,
     context: str,
 ) -> str:
+    """Generate a grounded answer to `query` using only `context` (Groq)."""
 
     prompt = f"""
 You are a helpful question-answering assistant.

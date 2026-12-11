@@ -18,6 +18,7 @@ def evaluate_answer_correctness(
     expected_answer: str,
     generated_answer: str,
 ) -> bool:
+    """Return True if the generated answer is semantically correct vs the expected answer."""
 
     prompt = f"""
 You are evaluating a RAG system.

@@ -2539,7 +2539,7 @@ Status at the time of writing:
 - **Implemented and compiling:** `app/retrieval/keyword_search.py`, `app/retrieval/hybrid_search.py`
 - **Manual smoke scripts only:** `test_keyword_search.py`, `test_hybrid_search.py` (print output, no assertions)
 - **Wired into `app/rag.py`** — the end-to-end pipeline now uses hybrid search, followed by reranking
-- **Not yet evaluated** — the evaluation runner and metric modules still import vector-only `search`
+- **Not yet evaluated** — the evaluation runner and metric modules still import vector-only `vector_search`
 - **Not yet capped to `top_k` after fusion** — can return up to `2 * top_k` unique chunks (reranking then trims to `top_k`)
 
 ### 14.5 Reranking implementation notes (V4)
@@ -2583,7 +2583,7 @@ User Query → SQL WHERE tenant_id = :tenant (+ vector/keyword ranking) → Top-
 
 Status:
 
-- **Implemented:** `app/retrieval/filters.py`, filtering in `search.py` and `keyword_search.py`, filter pass-through in `hybrid_search.py` and `rag.py`
+- **Implemented:** `app/retrieval/filters.py`, filtering in `vector_search.py` and `keyword_search.py`, filter pass-through in `hybrid_search.py` and `rag.py`
 - **CLI:** `store_document.py` (repo root) or `python -m app.ingestion.store`
 - **Manual smoke script:** `test_metadata_filter.py`
 - **Backfill behavior:** existing rows keep `NULL` metadata until re-ingested or updated; unfiltered queries still return them

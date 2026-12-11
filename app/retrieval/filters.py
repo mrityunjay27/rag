@@ -3,7 +3,11 @@ def build_metadata_filters(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ) -> tuple[list[str], list]:
-    """Return SQL conditions and their params for the requested metadata filters."""
+    """Build parameterized SQL conditions for metadata filters.
+
+    Skips any filter passed as `None`. Returns `(conditions, params)` where
+    `conditions` are `"<column> = %s"` fragments to join with `AND`.
+    """
 
     conditions = []
     params = []

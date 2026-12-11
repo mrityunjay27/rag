@@ -1,4 +1,4 @@
-from app.retrieval.search import search
+from app.retrieval.vector_search import vector_search
 from app.evaluation.context_relevance import evaluate_context_relevance
 
 
@@ -6,8 +6,9 @@ def calculate_context_relevance(
     query: str,
     k: int,
 ) -> float:
+    """Return the fraction of top-k chunks the LLM judge marks as relevant."""
 
-    results = search(
+    results = vector_search(
         query=query,
         top_k=k,
         similarity_threshold=0.0,

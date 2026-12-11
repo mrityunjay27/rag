@@ -5,6 +5,7 @@ query = "What happens when an access token expires?"
 
 
 def show(label: str, results: list[tuple]) -> None:
+    """Print a labelled list of hybrid search results."""
 
     print("\n")
     print("=" * 80)
