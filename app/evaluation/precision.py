@@ -19,7 +19,7 @@ def calculate_precision_at_k(
 
     relevant_chunks = 0
 
-    for content, source, chunk_index, similarity in results:
+    for child_id, content, source, chunk_index, parent_id, similarity in results:
 
         if expected_evidence.lower() in content.lower():
             relevant_chunks += 1

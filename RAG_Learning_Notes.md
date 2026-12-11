@@ -27,7 +27,9 @@ Personal study notes covering everything learned about **Retrieval-Augmented Gen
 16. [Roadmap — Completed and Ahead](#16-roadmap--completed-and-ahead)
 17. [Master Mental Models and Reference Tables](#17-master-mental-models-and-reference-tables)
 18. [Common Misconceptions — Correct Answers](#18-common-misconceptions--correct-answers)
-19. [Self-Check Question Bank](#19-self-check-question-bank)
+19. [Lesson 14 — Query Transformation](#19-lesson-14--query-transformation)
+20. [Lesson 15 — Parent-Child Retrieval](#20-lesson-15--parent-child-retrieval)
+21. [Self-Check Question Bank](#21-self-check-question-bank)
 
 ---
 
@@ -2693,10 +2695,11 @@ relevant_document
 - **Query rewriting (V6)** — Groq rewrites ambiguous/conversational queries into standalone ones before retrieval. Integrated into `app/rag.py`: the rewritten query drives retrieval and reranking, the original drives generation.
 - **Multi-query retrieval (V7)** — `app/retrieval/query_transformer/multi_query_retrieval.py` generates 3 variations, runs hybrid search per variation, fuses with multi-list RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
 - **Step-back prompting (V8)** — `app/retrieval/query_transformer/step_back_prompting.py` generates a broader question, retrieves with both queries, fuses with RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
+- **Parent-child retrieval (V9)** — documents are stored as unembedded parent sections plus embedded child chunks; hybrid search and reranking run on children, then `fetch_parent_chunks()` expands the winning children into their parent sections for context. Active in `app/rag.py`; citations resolve to parent file + parent chunk index.
 
 ### 16.3 Still ahead from the original roadmap
 
-- **Advanced RAG:** HyDE (Hypothetical Document Embeddings), parent-child retrieval, contextual retrieval, Graph RAG (moving from `chunks → vectors` toward `entities → relationships → graph`)
+- **Advanced RAG:** HyDE (Hypothetical Document Embeddings), contextual retrieval, Graph RAG (moving from `chunks → vectors` toward `entities → relationships → graph`)
 - **Production RAG:** caching, async ingestion, Kafka-driven ingestion, background workers, rate limiting, auth, full multi-tenancy (authenticated tenant identity + row-level security), observability, cost tracking, streaming, retries, dead-letter queues, document versioning
 - **Project phases:** FastAPI service, conversation history, citations
 - **Frameworks (deliberately last):** LangChain, LlamaIndex, LangGraph, agents, tools, structured output, function/tool calling
@@ -2716,41 +2719,48 @@ relevant_document
                             │
                         Documents
                             ↓
-                         Chunking
+                 Parent + child chunking
+                   │                 │
+              Parents            Children
+           (no embedding)       (embedded)
+                   │                 │
+                   └────────┬────────┘
                             ↓
-                    Embedding model
-                            ↓
-                 Vector + chunk text
-                            ↓
-                   Vector database
+                    Vector database
+              (parents linked via parent_id)
                             │
-                  ───────────┼──────────
+                  ──────────┼──────────
                             │
                             ↓
                          QUERY
                             │
-                       User question
+                      User question
                             │
-              ┌─────────────┴─────────────┐
-              ↓                           ↓
-       Query embedding               Query terms
-              ↓                           ↓
-       Vector search                    BM25
-              └─────────────┬─────────────┘
+             ┌──────────────┴──────────────┐
+             ↓                             ↓
+      Query embedding                 Query terms
+             ↓                             ↓
+    Vector search (children)        BM25 (children)
+             └──────────────┬──────────────┘
                             ↓
                       Result fusion
+                      (by child id)
                             ↓
-                 Metadata filtering
+                  Metadata filtering
                             ↓
-                   Top candidates
+                    Top child chunks
                             ↓
-                      Reranker
+                        Reranker
                             ↓
-                   Best evidence
+                    Best child chunks
                             ↓
-                   Context builder
+                      Fetch parents
+                   (dedupe by parent)
                             ↓
-                Question + Context
+                    Context builder
+                   (parent sections)
+                            ↓
+                  Question + Context
                             ↓
                            LLM
                             ↓
@@ -2989,7 +2999,134 @@ Step-back: What factors can cause a refresh token to become invalid?
 
 ---
 
-## 20. Self-Check Question Bank
+## 20. Lesson 15 — Parent-Child Retrieval
+
+### 20.1 The problem it solves
+
+Small chunks embed and match well, but they arrive at the LLM fragmented:
+
+- A 100-word child may contain the exact answer but not the surrounding setup.
+- A 500-word chunk retrieves less precisely because it mixes several ideas.
+
+Parent-child retrieval separates the two jobs:
+
+```text
+Children = what we search        (small, precise, embedded)
+Parents  = what we give the LLM  (large, complete, not embedded)
+```
+
+### 20.2 The mental model
+
+Do not think "one chunk = one row used for everything". Think:
+
+```text
+Document
+  └── Parent section (wide context, no vector)
+        ├── Child chunk (embedded) ← search happens here
+        ├── Child chunk (embedded)
+        └── Child chunk (embedded)
+```
+
+The child is an **index entry**; the parent is the **context payload**. Winning children are swapped for their parents right before context construction.
+
+### 20.3 Architecture
+
+```text
+Document ingestion
+  Document → Parent sections (~500 words, no embedding)
+                  └→ Child chunks (~100 words, embedded, parent_id set)
+
+Query
+  User query → Hybrid search on child embeddings → RRF (by child id)
+             → Cross-encoder rerank (children) → fetch parent chunks
+             → Context builder (parents) → Groq LLM → Answer
+```
+
+### 20.4 Schema
+
+`document_chunks` gained two columns:
+
+```sql
+ALTER TABLE document_chunks
+ADD COLUMN parent_id UUID REFERENCES document_chunks(id),
+ADD COLUMN chunk_type VARCHAR(20);
+```
+
+- `chunk_type` is `parent` or `child`.
+- Parent rows have `embedding = NULL`; child rows have an embedding.
+- Child rows store the parent's id in `parent_id`.
+- All rows from one document share the same `document_id`.
+
+We re-ingested after the migration because old rows had no parent/child structure.
+
+### 20.5 Chunking and ingestion
+
+`create_parent_child_chunks(text, parent_size=500, child_size=100)`:
+
+1. Splits the document into paragraphs.
+2. Groups paragraphs into parent sections until the next paragraph would exceed `parent_size` words.
+3. Splits each parent into word-based child chunks of roughly `child_size` words.
+
+`store_document()` writes each parent first, then its children with the parent's id. Only children are embedded. This is intentionally simple: children are word-based, so a child can start mid-sentence. A later improvement is sentence- or token-aware child splitting.
+
+### 20.6 Retrieval changes
+
+- `vector_search` and `keyword_search` add `WHERE chunk_type = 'child'`. Parents have no embedding, so they never appear in search.
+- Result tuples grew to carry the ids:
+
+```text
+(id, content, source, chunk_index, parent_id, score)
+```
+
+- `hybrid_search` deduplicates by **child id**, not `(source, chunk_index)`. Children of the same parent have repeating local indexes, so `(source, chunk_index)` would collapse distinct children.
+- `rerank` still scores child content; it simply preserves `id` and `parent_id` in its output.
+
+### 20.7 Parent fetch and context
+
+`fetch_parent_chunks(reranked_results, source, tenant_id, document_type)`:
+
+1. Collects `parent_id` from the reranked children.
+2. Deduplicates while preserving reranker order.
+3. Re-applies the metadata filters (defense in depth for tenant permissions).
+4. Returns `(id, source, chunk_index, content)` for parents, in the same order.
+
+`build_context()` now formats parent sections with `Parent Chunk: N`, and `resolve_citations()` maps `[Source N]` back to the parent file and parent chunk.
+
+### 20.8 Why deduplicate parents
+
+If three children of the same parent all rank well, fetching three parents would send the same 500-word section three times. Deduplicating parent ids keeps the context smaller and avoids letting one section dominate the prompt.
+
+### 20.9 Trade-offs
+
+| Dimension | Normal RAG | Parent-Child RAG |
+|---|---|---|
+| Search precision | High (small chunks) | High (children still searched) |
+| Context completeness | Limited by chunk size | Better (full parent section) |
+| Context tokens | Lower | Higher |
+| Duplicate risk | Low | Parents must be deduplicated |
+| Citation target | Child chunk | Parent chunk |
+| Complexity | Simple | Ingest + fetch + tuple plumbing |
+
+Parent-child retrieval is not automatically better for every query. It helps when the winning child needs surrounding explanation; it hurts when parents are huge or when many parents are fetched.
+
+### 20.10 Implementation notes
+
+- **Chunker** — `app/ingestion/chunker.py` (`create_parent_child_chunks`, `_split_child_chunks`).
+- **Ingestion** — `app/ingestion/store.py` (parents first, then embedded children).
+- **Schema** — `pgvecor_setup.sql` (`parent_id`, `chunk_type`, indexes).
+- **Child-only search** — `app/retrieval/search/vector_search.py`, `keyword_search.py`.
+- **RRF by child id** — `app/retrieval/search/hybrid_search.py`.
+- **Reranker tuple update** — `app/retrieval/rerank/reranker.py`.
+- **Parent fetch** — `app/retrieval/parent_retrieval.py`.
+- **Context + citations** — `app/generation/context_builder.py`, `app/rag.py`.
+- **Smoke test** — `app/retrieval/test_parent_retrieval.py`.
+- **Status** — active in `app/rag.py`; evaluation still measures vector-only child retrieval.
+
+> **Tuple contract:** every stage after search carries `(id, content, source, chunk_index, parent_id, score)`. Parent fetch is the only stage that switches to `(id, source, chunk_index, content)`. Keep those two shapes straight when adding features.
+
+---
+
+## 21. Self-Check Question Bank
 
 ### After Lesson 1 (LLM fundamentals)
 
@@ -3121,6 +3258,17 @@ Step-back: What factors can cause a refresh token to become invalid?
 4. Why combine multi-query results with RRF instead of concatenating them?
 5. When would step-back prompting retrieve better evidence than the original query?
 6. Where does query transformation sit relative to filtering, hybrid search, reranking, and generation?
+
+### After Lesson 15 (Parent-Child Retrieval)
+
+1. Why do small chunks retrieve better but sometimes answer worse?
+2. In parent-child retrieval, which level is embedded and which level is sent to the LLM?
+3. Why must child search filter on `chunk_type = 'child'`?
+4. Why is `(source, chunk_index)` a bad RRF key for children, and why is the child id better?
+5. Why deduplicate parent ids after reranking instead of fetching one parent per child?
+6. How does the citation resolver change when the LLM receives parent content?
+7. When would parent-child retrieval cost more than it is worth?
+8. Why re-apply tenant/source filters when fetching parents if children were already filtered?
 
 ---
 

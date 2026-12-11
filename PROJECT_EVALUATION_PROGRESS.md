@@ -29,22 +29,26 @@ Organized into three packages by concern. Tests live next to the code they cover
 - **`multi_query_retrieval.py`**: `generate_query_variations()` produces 3 unique variations; `multi_query_search()` runs hybrid search per query, fuses with multi-list RRF, then reranks (opt-in, commented in `rag.py`)
 - **`step_back_prompting.py`**: `generate_step_back_query()` produces a broader question; `step_back_search()` retrieves with both the original and broader query, fuses with RRF, then reranks (opt-in, commented in `rag.py`)
 
-**`search/`** — retrieve and filter chunks
+**`search/`** — retrieve and filter **child** chunks
 - **`filters.py`**: `build_metadata_filters(source, tenant_id, document_type)` returns parameterized `WHERE` conditions shared by both search branches
-- **`vector_search.py`**: pgvector cosine similarity search (`vector_search()`); supports metadata filters, similarity threshold, top_k; returns `(content, source, chunk_index, similarity)`
-- **`keyword_search.py`**: Postgres full-text search (`to_tsvector` / `websearch_to_tsquery`, ranked with `ts_rank_cd`), backed by the GIN index; applies the same metadata filters; returns `(content, source, chunk_index, score)`
-- **`hybrid_search.py`**: fuses vector + keyword with RRF (`k = 60`); `reciprocal_rank_fusion_many()` generalizes this to N ranked lists (used by multi-query/step-back); returns `(chunk, rrf_score)` pairs
+- **`vector_search.py`**: pgvector cosine similarity search over children (`chunk_type = 'child'`); supports metadata filters, similarity threshold, top_k; returns `(id, content, source, chunk_index, parent_id, similarity)`
+- **`keyword_search.py`**: Postgres full-text search over children (`chunk_type = 'child'`), ranked with `ts_rank_cd`, backed by the GIN index; applies the same metadata filters; returns `(id, content, source, chunk_index, parent_id, score)`
+- **`hybrid_search.py`**: fuses vector + keyword with RRF (`k = 60`), deduplicating by **child id**; `reciprocal_rank_fusion_many()` generalizes this to N ranked lists (used by multi-query/step-back); returns `(chunk, rrf_score)` pairs
 
-**`rerank/`** — reorder candidates
-- **`reranker.py`**: cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2` re-scores `(query, chunk)` pairs, sorts descending, trims to `top_k`; returns `(content, source, chunk_index, rerank_score)`
+**`rerank/`** — reorder child candidates
+- **`reranker.py`**: cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2` re-scores `(query, child)` pairs, sorts descending, trims to `top_k`; returns `(id, content, source, chunk_index, parent_id, rerank_score)`
+
+**`parent_retrieval.py`** — expand winning children into their parent sections
+- `fetch_parent_chunks(reranked_results, ...)` deduplicates parent ids in rerank order, re-applies metadata filters, and returns `(id, source, chunk_index, content)`
 
 **Current end-to-end retrieval pipeline (`app/rag.py`):**
 
 ```text
-Query Rewrite → Metadata Filter → Hybrid Search (vector + keyword, RRF) → Reranking → Context Builder → LLM
+Query Rewrite → Metadata Filter (children) → Hybrid Search (vector + keyword, RRF on child ids)
+→ Reranking (children) → Parent Fetch → Context Builder (parents) → LLM
 ```
 
-> **Status:** Query rewriting, metadata filtering, hybrid search, and reranking are integrated into `app/rag.py`. The rewritten query is used for retrieval and reranking; the original query is used for generation. Multi-query retrieval and step-back prompting are implemented and smoke-tested but **not active** — their integration is commented out in `rag.py`. The evaluation runner still uses vector-only `vector_search`, so the full pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
+> **Status:** Query rewriting, metadata filtering, hybrid search, reranking, and parent-child expansion are integrated into `app/rag.py`. The rewritten query is used for child retrieval and reranking; the original query is used for generation. The LLM receives deduplicated parent sections, and citations resolve to parent file + parent chunk index. Multi-query retrieval and step-back prompting are implemented and smoke-tested but **not active** — their integration is commented out in `rag.py`. The evaluation runner still uses vector-only `vector_search` over child chunks, so the full parent-child pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
 
 ### 1.1 Metadata Filtering
 
@@ -60,6 +64,47 @@ Filtering happens in the SQL `WHERE` clause, before ranking, so disallowed rows 
 User Query → SQL WHERE tenant_id = :tenant + vector/keyword ranking → Top-K
 ```
 
+### 1.2 Parent-Child Retrieval
+
+Embedded children are used for search, but the LLM receives the wider parent section that contains the winning children.
+
+```text
+Ingestion:  Document → Parent sections (~500 words, no embedding)
+                         └→ Child chunks (~100 words, embedded, parent_id set)
+
+Query:      Hybrid Search (children) → RRF (by child id) → Rerank (children)
+            → fetch winning parents → Context Builder (parents) → LLM
+```
+
+- **Schema** (`pgvecor_setup.sql`): `document_chunks` gained `parent_id UUID REFERENCES document_chunks(id)` and `chunk_type VARCHAR(20)` (`parent` / `child`), plus indexes on both.
+- **Chunking** (`app/ingestion/chunker.py`): `create_parent_child_chunks(text, parent_size=500, child_size=100)` groups paragraphs into parent sections, then splits each parent into word-based children. Children are the embedded units; parents are stored without an embedding.
+- **Ingestion** (`app/ingestion/store.py`): writes each parent first, then its children with `parent_id` pointing at the parent; all rows share one `document_id` and the same `source`, `tenant_id`, and `document_type`.
+- **Child-only search**: `vector_search` and `keyword_search` add `chunk_type = 'child'`; both return `(id, content, source, chunk_index, parent_id, score)`.
+- **RRF key**: `reciprocal_rank_fusion_many` deduplicates by child `id`, so distinct children of one parent remain separate candidates until reranking.
+- **Reranker**: scores child content and preserves `parent_id` in its output tuples.
+- **Parent fetch** (`app/retrieval/parent_retrieval.py`): `fetch_parent_chunks()` deduplicates parent ids in rerank order, re-applies `source` / `tenant_id` / `document_type`, and returns `(id, source, chunk_index, content)`.
+- **Context + citations**: `build_context` formats parent chunks (`Parent Chunk: N`); `resolve_citations` maps `[Source N]` back to the parent file and parent chunk index.
+- **Trade-off**: parent context improves completeness but costs more tokens; multiple children can map to the same parent, so parents are deduplicated before the context is built.
+
+<details>
+<summary>Re-ingest after the schema change</summary>
+
+```bash
+docker exec -it rag-postgres psql -U rag_user -d rag_db -c "TRUNCATE TABLE document_chunks CASCADE;"
+
+python store_document.py --file data/documents/authentication.md \
+  --tenant_id 11111111-1111-1111-1111-111111111111 \
+  --document_type authentication
+
+docker exec -it rag-postgres psql -U rag_user -d rag_db -c \
+  "SELECT chunk_type, count(*) AS rows, count(embedding) AS embeddings
+   FROM document_chunks GROUP BY chunk_type ORDER BY chunk_type;"
+```
+
+Parent rows should show `embeddings = 0`; each child row has one embedding. Exact counts depend on document length and the parent/child word sizes.
+
+</details>
+
 ### 2. Embeddings Layer (`app/embeddings/`)
 - **`embedder.py`**: Generates embeddings using SentenceTransformer
   - Model: `all-MiniLM-L6-v2` (lightweight, efficient)
@@ -67,16 +112,17 @@ User Query → SQL WHERE tenant_id = :tenant + vector/keyword ranking → Top-K
 ### 3. Database Layer (`app/db/`)
 - **`database.py`**: PostgreSQL connection with pgvector extension
 - **`pgvecor_setup.sql`**: Database schema definition
-- **`document_chunks` table**: Stores chunked documents with embeddings (vector type) and metadata (`source`, `chunk_index`, `tenant_id`, `document_type`, `created_at`)
+- **`document_chunks` table**: Stores parent and child chunks. Children carry embeddings; parents carry no embedding and are linked through `parent_id` (`chunk_type` = `parent` / `child`). Metadata: `source`, `chunk_index`, `tenant_id`, `document_type`, `created_at`
 
 ### 4. Data Ingestion (`app/ingestion/`)
-- **`chunker.py`**: Document chunking logic
+- **`chunker.py`**: Chunking logic, including `create_parent_child_chunks()` for parent sections + embedded child chunks
 - **`loader.py`**: Document loading utilities
-- **`store.py`**: Loads, chunks, embeds, and stores a document with metadata (`tenant_id`, `document_type`); also exposes an argparse `main()`
+- **`store.py`**: Loads, builds parent/child chunks, embeds only children, and stores both with metadata (`tenant_id`, `document_type`); also exposes an argparse `main()`
 - **`embed_chunks.py`**: Debug script that prints chunk embeddings
 - **`store_document.py`** (repo root): Thin CLI wrapper around `app.ingestion.store.main`
 
 ### 5. Generation Layer (`app/generation/`)
+- **`context_builder.py`**: Formats fetched parent chunks as numbered `[Source N]` blocks
 - **`generator.py`**: LLM-based answer generation using retrieved context (Groq)
   - Model: `openai/gpt-oss-120b`
   - Prompts LLM with query + context to produce grounded answers
@@ -255,13 +301,19 @@ This runs retrieval evaluation for k=[1, 2], computing:
 - Reciprocal Rank (per query + MRR@K overall)
 - Context Relevance@K (per query via LLM judge + overall percentage)
 
-> **Note:** The evaluation runner currently uses vector-only `vector_search`. Hybrid search and reranking are integrated into `app/rag.py` but not yet part of the evaluation comparison.
+> **Note:** The evaluation runner still uses vector-only `vector_search` over child chunks. Hybrid search, reranking, and parent expansion are integrated into `app/rag.py` but not yet part of the evaluation comparison.
 
 ### Reranker Smoke Test
 ```bash
 python -m app.retrieval.rerank.test_reranker
 ```
-Prints the hybrid RRF ranking first, then the reranked results and cross-encoder scores.
+Prints the hybrid RRF ranking first, then the reranked child results and cross-encoder scores.
+
+### Parent-Child Retrieval Smoke Test
+```bash
+python -m app.retrieval.test_parent_retrieval
+```
+Runs hybrid search + reranking on child chunks, then fetches and prints the deduplicated parent chunks that would be sent to the LLM.
 
 ### Metadata Filtering Smoke Test
 ```bash
@@ -289,9 +341,11 @@ Generates a broader question, retrieves with both the original and broader query
 
 ### Ingest a Document
 ```bash
-python store_document.py --file data/documents/auth.md --tenant_id 11213 --document_type text
+python store_document.py --file data/documents/authentication.md \
+  --tenant_id 11111111-1111-1111-1111-111111111111 \
+  --document_type authentication
 ```
-Both `--tenant-id`/`--tenant_id` and `--document-type`/`--document_type` are accepted. `tenant_id` is free text; `document_type` is capped at 50 characters.
+Both `--tenant-id`/`--tenant_id` and `--document-type`/`--document_type` are accepted. `tenant_id` is free text; `document_type` is capped at 50 characters. Ingestion now writes parent sections first (no embedding) and then their embedded children, all sharing one `document_id`.
 
 ## Key Learnings
 

@@ -14,7 +14,7 @@ def calculate_recall_at_k(
         similarity_threshold=0.0,
     )
 
-    for content, source, chunk_index, similarity in results:
+    for child_id, content, source, chunk_index, parent_id, similarity in results:
 
         if expected_evidence.lower() in content.lower():
             return 1

@@ -13,13 +13,14 @@ def vector_search(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ):
-    """Vector similarity search over document_chunks using pgvector.
+    """Vector similarity search over child chunks using pgvector.
 
-    Embeds the query and returns up to `top_k` chunks whose cosine similarity
-    meets `similarity_threshold`, optionally restricted by `source`,
-    `tenant_id`, and `document_type`.
+    Embeds the query and returns up to `top_k` child chunks whose cosine
+    similarity meets `similarity_threshold`, optionally restricted by
+    `source`, `tenant_id`, and `document_type`. Parent chunks are excluded
+    because only children carry embeddings.
 
-    Returns tuples: (content, source, chunk_index, similarity).
+    Returns tuples: (id, content, source, chunk_index, parent_id, similarity).
     """
 
     # Generate embedding for the user's query
@@ -41,6 +42,8 @@ def vector_search(
         document_type=document_type,
     )
 
+    conditions.insert(0, "chunk_type = 'child'")
+
     conditions.append("1 - (embedding <=> %s::vector) >= %s")
 
     where_clause = " AND ".join(conditions)
@@ -48,9 +51,11 @@ def vector_search(
     cursor.execute(
         f"""
         SELECT
+            id,
             content,
             source,
             chunk_index,
+            parent_id,
             1 - (embedding <=> %s::vector) AS similarity
         FROM document_chunks
         WHERE {where_clause}
@@ -115,11 +120,19 @@ if __name__ == "__main__":
 
         print(f"\nQuery: {query}")
 
-        for content, source, chunk_index, similarity in results:
+        for (
+            child_id,
+            content,
+            source,
+            chunk_index,
+            parent_id,
+            similarity,
+        ) in results:
 
             print(f"Similarity: {similarity}")
             print(f"Source: {source}")
             print(f"Chunk: {chunk_index}")
+            print(f"Parent ID: {parent_id}")
 
             print(
                 f"Content: {content[:50]}..."

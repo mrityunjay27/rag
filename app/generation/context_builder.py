@@ -1,20 +1,20 @@
 def build_context(results: list[tuple]) -> str:
-    """Format retrieved chunks as numbered `[Source N]` blocks for the LLM prompt."""
+    """Format parent chunks as numbered `[Source N]` blocks for the LLM prompt."""
 
     context_parts = []
 
     for index, (
-        content,
+        parent_id,
         source,
         chunk_index,
-        similarity,
+        content,
     ) in enumerate(results, start=1):
 
         context_parts.append(
             f"""
 [Source {index}]
 File: {source}
-Chunk: {chunk_index}
+Parent Chunk: {chunk_index}
 
 Content:
 {content}

@@ -22,6 +22,19 @@ ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
 CREATE INDEX IF NOT EXISTS document_chunks_tenant_id_idx
 ON document_chunks (tenant_id);
 
+-- Parent-child retrieval columns (Lesson 15).
+-- Parents hold wide context without an embedding; children are embedded and
+-- point at their parent through parent_id.
+ALTER TABLE document_chunks
+ADD COLUMN IF NOT EXISTS parent_id UUID REFERENCES document_chunks(id),
+ADD COLUMN IF NOT EXISTS chunk_type VARCHAR(20);
+
+CREATE INDEX IF NOT EXISTS document_chunks_parent_id_idx
+ON document_chunks (parent_id);
+
+CREATE INDEX IF NOT EXISTS document_chunks_chunk_type_idx
+ON document_chunks (chunk_type);
+
 
 \d document_chunks
 SELECT id, content

@@ -9,9 +9,11 @@ def reciprocal_rank_fusion_many(
     """Fuse any number of ranked result lists with Reciprocal Rank Fusion.
 
     Each inner list is ordered best-first and contains
-    `(content, source, chunk_index, score)` tuples. Chunks are keyed by
-    `(source, chunk_index)`, so repeats across lists accumulate score instead
-    of duplicating. Returns `(chunk, rrf_score)` pairs sorted by RRF score.
+    `(id, content, source, chunk_index, parent_id, score)` tuples. Children
+    are keyed by their own id, so repeats across lists accumulate score
+    instead of duplicating and distinct children of the same parent stay
+    separate until reranking. Returns `(chunk, rrf_score)` pairs sorted by
+    RRF score.
     """
 
     scores = {}
@@ -21,9 +23,7 @@ def reciprocal_rank_fusion_many(
 
         for rank, result in enumerate(results, start=1):
 
-            content, source, chunk_index, score = result
-
-            key = (source, chunk_index)
+            key = result[0]
 
             documents[key] = result
 

@@ -10,13 +10,14 @@ def keyword_search(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ):
-    """Postgres full-text keyword search over document_chunks.
+    """Postgres full-text keyword search over child chunks.
 
     Matches `to_tsvector('english', content)` against
     `websearch_to_tsquery('english', query)`, ranks with `ts_rank_cd`, and
-    applies the same metadata filters as vector_search.
+    applies the same metadata filters as vector_search. Only child chunks are
+    searched because parents are fetched later by id.
 
-    Returns tuples: (content, source, chunk_index, score).
+    Returns tuples: (id, content, source, chunk_index, parent_id, score).
     """
 
     connection = get_connection()
@@ -28,8 +29,10 @@ def keyword_search(
         document_type=document_type,
     )
 
+    conditions.insert(0, "chunk_type = 'child'")
+
     conditions.insert(
-        0,
+        1,
         "to_tsvector('english', content) @@ websearch_to_tsquery('english', %s)",
     )
 
@@ -38,9 +41,11 @@ def keyword_search(
     cursor.execute(
         f"""
         SELECT
+            id,
             content,
             source,
             chunk_index,
+            parent_id,
             ts_rank_cd(
                 to_tsvector('english', content),
                 websearch_to_tsquery('english', %s)

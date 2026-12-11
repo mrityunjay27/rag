@@ -11,11 +11,12 @@ def rerank(
     results: list[tuple],
     top_k: int | None = None,
 ) -> list[tuple]:
-    """Re-score `(chunk, rrf_score)` candidates with a cross-encoder.
+    """Re-score `(chunk, rrf_score)` child candidates with a cross-encoder.
 
-    Pairs the query with each chunk, scores them, sorts descending, and trims
-    to `top_k` when provided. Returns `(content, source, chunk_index,
-    rerank_score)` tuples.
+    Pairs the query with each child's content, scores them, sorts descending,
+    and trims to `top_k` when provided. Returns `(id, content, source,
+    chunk_index, parent_id, rerank_score)` tuples; parent content is fetched
+    afterwards.
     """
 
     if not results:
@@ -26,28 +27,36 @@ def rerank(
 
     for result, rrf_score in results:
 
-        content, source, chunk_index, score = result
+        child_id, content, source, chunk_index, parent_id, score = result
 
         pairs.append((query, content))
-        chunks.append((content, source, chunk_index))
+        chunks.append((child_id, content, source, chunk_index, parent_id))
 
     scores = model.predict(pairs)
 
     reranked = []
 
-    for (content, source, chunk_index), score in zip(chunks, scores):
+    for (
+        child_id,
+        content,
+        source,
+        chunk_index,
+        parent_id,
+    ), score in zip(chunks, scores):
 
         reranked.append(
             (
+                child_id,
                 content,
                 source,
                 chunk_index,
+                parent_id,
                 float(score),
             )
         )
 
     reranked.sort(
-        key=lambda item: item[3],
+        key=lambda item: item[5],
         reverse=True,
     )
 

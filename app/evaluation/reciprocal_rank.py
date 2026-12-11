@@ -15,9 +15,11 @@ def calculate_reciprocal_rank(
     )
 
     for rank, (
+        child_id,
         content,
         source,
         chunk_index,
+        parent_id,
         similarity,
     ) in enumerate(results, start=1):
 

@@ -3,7 +3,7 @@ import uuid
 
 from app.db.database import get_connection
 from app.ingestion.loader import load_document
-from app.ingestion.chunker import chunk_text
+from app.ingestion.chunker import create_parent_child_chunks
 from app.embeddings.embedder import generate_embedding
 
 
@@ -14,51 +14,102 @@ def store_document(
 ):
     """Load, chunk, embed, and insert a document into document_chunks.
 
+    Builds parent sections and child chunks. Parents are stored first without
+    an embedding; each child stores its parent's id and its own embedding.
     `file_path` is stored as `source`; `tenant_id` and `document_type` are
-    written alongside every chunk. Commits on success and rolls back on error.
+    written alongside every row. Commits on success and rolls back on error.
     """
 
     text = load_document(file_path)
-    chunks = chunk_text(text)
+    parent_child_chunks = create_parent_child_chunks(text)
 
     document_id = str(uuid.uuid4())
 
     connection = get_connection()
     cursor = connection.cursor()
 
+    parent_count = 0
+    child_count = 0
+
     try:
-        for index, chunk in enumerate(chunks):
-            embedding = generate_embedding(chunk)
+        for parent_index, item in enumerate(parent_child_chunks):
+
+            parent_id = str(uuid.uuid4())
 
             cursor.execute(
                 """
                 INSERT INTO document_chunks (
                     id,
                     document_id,
+                    parent_id,
                     source,
                     chunk_index,
+                    chunk_type,
                     content,
                     embedding,
                     tenant_id,
                     document_type
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    str(uuid.uuid4()),
+                    parent_id,
                     document_id,
+                    None,
                     file_path,
-                    index,
-                    chunk,
-                    embedding,
+                    parent_index,
+                    "parent",
+                    item["parent"],
+                    None,
                     tenant_id,
                     document_type,
                 ),
             )
 
+            parent_count += 1
+
+            for child_index, child in enumerate(item["children"]):
+
+                embedding = generate_embedding(child)
+
+                cursor.execute(
+                    """
+                    INSERT INTO document_chunks (
+                        id,
+                        document_id,
+                        parent_id,
+                        source,
+                        chunk_index,
+                        chunk_type,
+                        content,
+                        embedding,
+                        tenant_id,
+                        document_type
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        document_id,
+                        parent_id,
+                        file_path,
+                        child_index,
+                        "child",
+                        child,
+                        embedding,
+                        tenant_id,
+                        document_type,
+                    ),
+                )
+
+                child_count += 1
+
         connection.commit()
 
-        print(f"Stored {len(chunks)} chunks successfully!")
+        print(
+            f"Stored {parent_count} parent chunks and "
+            f"{child_count} child chunks successfully!"
+        )
         print(f"Document ID: {document_id}")
 
     except Exception:

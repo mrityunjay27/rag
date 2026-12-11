@@ -20,9 +20,11 @@ def calculate_context_relevance(
     relevant_chunks = 0
 
     for (
+        child_id,
         content,
         source,
         chunk_index,
+        parent_id,
         similarity,
     ) in results:
 

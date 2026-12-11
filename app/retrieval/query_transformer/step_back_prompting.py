@@ -72,8 +72,8 @@ def step_back_search(
     """Retrieve with both the original query and a generated broader query.
 
     Runs hybrid search for each query, fuses the two ranked lists with RRF
-    (dedup by source + chunk_index), then optionally reranks against the
-    original query. Returns reranked `(content, source, chunk_index, score)`
+    (dedup by child id), then optionally reranks against the original query.
+    Returns reranked `(id, content, source, chunk_index, parent_id, score)`
     tuples when `rerank_results`, otherwise `(chunk, rrf_score)` pairs.
     """
 

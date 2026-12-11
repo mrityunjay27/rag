@@ -8,9 +8,11 @@ results = keyword_search(
 
 
 for rank, (
+    child_id,
     content,
     source,
     chunk_index,
+    parent_id,
     score,
 ) in enumerate(results, start=1):
 
@@ -18,4 +20,5 @@ for rank, (
     print(f"Score: {score}")
     print(f"Source: {source}")
     print(f"Chunk: {chunk_index}")
+    print(f"Parent ID: {parent_id}")
     print(f"Content:\n{content}")

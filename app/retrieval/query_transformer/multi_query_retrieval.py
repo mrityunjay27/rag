@@ -113,9 +113,9 @@ def multi_query_search(
     """Retrieve with the original query plus LLM-generated variations.
 
     Runs hybrid search for each query, fuses all ranked lists with multi-list
-    RRF (dedup by source + chunk_index), then optionally reranks against the
-    original query. Returns reranked `(content, source, chunk_index, score)`
-    tuples when `rerank_results`, otherwise `(chunk, rrf_score)` pairs.
+    RRF (dedup by child id), then optionally reranks against the original
+    query. Returns reranked `(id, content, source, chunk_index, parent_id,
+    score)` tuples when `rerank_results`, otherwise `(chunk, rrf_score)` pairs.
     """
 
     queries = generate_query_variations(

@@ -3,6 +3,7 @@ import re
 from app.retrieval.query_transformer.query_rewriting import rewrite_query
 from app.retrieval.search.hybrid_search import hybrid_search
 from app.retrieval.rerank.reranker import rerank
+from app.retrieval.parent_retrieval import fetch_parent_chunks
 from app.generation.context_builder import build_context
 from app.generation.generator import generate_answer
 
@@ -13,17 +14,18 @@ def resolve_citations(
 ) -> str:
     """Append a Sources section for each `[Source N]` citation in `answer`."""
 
-    # The LLM can emit Unicode spaces (e.g. U+202F) inside citations,
-    # so normalize horizontal whitespace to plain ASCII spaces.
+    # The LLM can emit Unicode spaces (e.g. U+202F) and full-width brackets
+    # inside citations, so normalize them before matching.
     answer = re.sub(r"[^\S\n]+", " ", answer)
+    answer = answer.replace("【", "[").replace("】", "]")
 
     sources = []
 
     for index, (
-        content,
+        parent_id,
         source,
         chunk_index,
-        similarity,
+        content,
     ) in enumerate(results, start=1):
 
         citation = f"[Source {index}]"
@@ -31,7 +33,7 @@ def resolve_citations(
         if citation in answer:
 
             source_info = (
-                f"{citation} {source} — Chunk {chunk_index}"
+                f"{citation} {source} — Parent Chunk {chunk_index}"
             )
 
             sources.append(source_info)
@@ -53,12 +55,16 @@ def ask(
     document_type: str | None = None,
     conversation_history: str | None = None,
 ):
-    """Run the full RAG pipeline: rewrite → retrieve → rerank → context → generate.
+    """Run the full RAG pipeline: rewrite → child retrieval → rerank → parents
+    → context → generate.
 
     The query is rewritten for retrieval (resolving ambiguity from
     `conversation_history`), while the original `query` is used for generation.
-    `source`, `tenant_id`, and `document_type` restrict retrieval. Returns the
-    generated answer with citations resolved to file and chunk metadata.
+    Hybrid search and reranking operate on embedded child chunks; the parent
+    chunks of the winning children are then fetched to build a wider context.
+    `source`, `tenant_id`, and `document_type` restrict both child retrieval
+    and parent fetching. Returns the generated answer with citations resolved
+    to parent file and chunk metadata.
     """
 
     print("\n")
@@ -131,22 +137,25 @@ def ask(
 
     print("\n")
     print("=" * 80)
-    print("RETRIEVED CHUNKS")
+    print("RETRIEVED CHILD CHUNKS")
     print("=" * 80)
 
     if results:
 
         for index, (
+            child_id,
             content,
-            source,
+            result_source,
             chunk_index,
+            parent_id,
             score,
         ) in enumerate(results, start=1):
 
             print(f"\nChunk {index}")
             print(f"Rerank Score: {score:.4f}")
-            print(f"Source: {source}")
-            print(f"Chunk Index: {chunk_index}")
+            print(f"Source: {result_source}")
+            print(f"Child Index: {chunk_index}")
+            print(f"Parent ID: {parent_id}")
             print(f"Content:\n{content}")
 
     else:
@@ -162,8 +171,40 @@ def ask(
 
         return "I don't know based on the provided context."
 
-    # Build context from the retrieved chunks
-    context = build_context(results)
+    # Fetch the parent sections of the winning children for wider context.
+    parent_results = fetch_parent_chunks(
+        reranked_results=results,
+        source=source,
+        tenant_id=tenant_id,
+        document_type=document_type,
+    )
+
+    print("\n")
+    print("=" * 80)
+    print("FETCHED PARENT CHUNKS")
+    print("=" * 80)
+
+    if parent_results:
+
+        for index, (
+            parent_id,
+            result_source,
+            chunk_index,
+            content,
+        ) in enumerate(parent_results, start=1):
+
+            print(f"\nParent {index}")
+            print(f"Source: {result_source}")
+            print(f"Parent Chunk: {chunk_index}")
+            print(f"Content:\n{content}")
+
+    else:
+
+        print("No parent chunks found.")
+        return "I don't know based on the provided context."
+
+    # Build context from the parent chunks
+    context = build_context(parent_results)
 
     print("\n")
     print("=" * 80)
@@ -181,7 +222,7 @@ def ask(
     # Resolve LLM citation references to actual source metadata
     answer = resolve_citations(
         answer=answer,
-        results=results,
+        results=parent_results,
     )
 
     print("\n")

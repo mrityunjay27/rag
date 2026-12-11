@@ -31,10 +31,18 @@ print("=" * 80)
 print("MULTI-QUERY RERANKED RESULTS")
 print("=" * 80)
 
-for rank, (content, source, chunk_index, score) in enumerate(results, start=1):
+for rank, (
+    child_id,
+    content,
+    source,
+    chunk_index,
+    parent_id,
+    score,
+) in enumerate(results, start=1):
 
     print(f"\nRank: {rank}")
     print(f"Rerank Score: {score:.4f}")
     print(f"Source: {source}")
     print(f"Chunk: {chunk_index}")
+    print(f"Parent ID: {parent_id}")
     print(f"Content:\n{content}")
