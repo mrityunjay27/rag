@@ -46,6 +46,9 @@ def ask(
     query: str,
     top_k: int = 2,
     similarity_threshold: float = 0.3,
+    source: str | None = None,
+    tenant_id: str | None = None,
+    document_type: str | None = None,
 ):
     print("\n")
     print("=" * 80)
@@ -54,11 +57,15 @@ def ask(
 
     print(query)
 
-    # Retrieve candidate chunks with hybrid search (vector + keyword, fused with RRF)
+    # tenant_id must come from authenticated server-side identity in production,
+    # never from an untrusted request parameter.
     hybrid_results = hybrid_search(
         query=query,
         top_k=top_k,
         similarity_threshold=similarity_threshold,
+        source=source,
+        tenant_id=tenant_id,
+        document_type=document_type,
     )
 
     # Re-rank the candidates with a cross-encoder before building context

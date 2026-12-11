@@ -64,6 +64,8 @@ def hybrid_search(
     top_k: int = 5,
     similarity_threshold: float = 0.0,
     source: str | None = None,
+    tenant_id: str | None = None,
+    document_type: str | None = None,
 ) -> list[tuple]:
 
     vector_results = search(
@@ -71,11 +73,16 @@ def hybrid_search(
         top_k=top_k,
         similarity_threshold=similarity_threshold,
         source=source,
+        tenant_id=tenant_id,
+        document_type=document_type,
     )
 
     keyword_results = keyword_search(
         query=query,
         top_k=top_k,
+        source=source,
+        tenant_id=tenant_id,
+        document_type=document_type,
     )
 
     return reciprocal_rank_fusion(

@@ -2565,6 +2565,31 @@ Status:
 - **Integrated:** `app/rag.py` now runs hybrid search followed by reranking
 - **Not yet evaluated:** the evaluation runner still compares vector-only retrieval
 
+### 14.6 Metadata filtering implementation notes (V5)
+
+Metadata filtering constrains retrieval to permitted rows **before** ranking, which is what makes multi-tenant RAG safe:
+
+```text
+User Query → SQL WHERE tenant_id = :tenant (+ vector/keyword ranking) → Top-K
+```
+
+- **Schema** — `document_chunks` gained `tenant_id TEXT`, `document_type VARCHAR(50)`, and `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`, plus a btree index on `tenant_id`.
+- **Free-text tenant ids** — `tenant_id` is `TEXT`, not `UUID`, so identifiers like `11213` or `company-a` are valid.
+- **Ingestion** — `store_document(file_path, tenant_id, document_type)` writes metadata with each chunk. A management-style CLI wraps it: `python store_document.py --file auth.md --tenant_id 11213 --document_type text`.
+- **Shared filters** — `app/retrieval/filters.py` builds parameterized conditions for `source`, `tenant_id`, and `document_type`, so the vector and keyword branches cannot drift apart.
+- **Both branches filtered** — the vector branch and the keyword branch now apply the same `WHERE` conditions; earlier only the vector branch honoured `source`.
+- **Propagation** — `hybrid_search` forwards all filters to both branches, and `rag.ask` forwards them to `hybrid_search`, so reranking and context construction only ever see permitted chunks.
+- **Tenant isolation check** — the same query under tenant `A` returned that tenant's chunks, while tenant `B` returned none.
+
+Status:
+
+- **Implemented:** `app/retrieval/filters.py`, filtering in `search.py` and `keyword_search.py`, filter pass-through in `hybrid_search.py` and `rag.py`
+- **CLI:** `store_document.py` (repo root) or `python -m app.ingestion.store`
+- **Manual smoke script:** `test_metadata_filter.py`
+- **Backfill behavior:** existing rows keep `NULL` metadata until re-ingested or updated; unfiltered queries still return them
+- **Security caveat:** `tenant_id` must come from authenticated server-side identity in production, never from a client request parameter
+- **Not yet evaluated:** the evaluation runner still scores vector-only, unfiltered retrieval
+
 ---
 
 ## 15. Stack Decisions — Embedding and Generation Providers
@@ -2664,11 +2689,12 @@ relevant_document
 
 - **Hybrid retrieval (V3)** — Postgres keyword search + pgvector vector search, fused with Reciprocal Rank Fusion. Implemented in `app/retrieval/` and wired into `app/rag.py`.
 - **Reranking (V4)** — cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) re-scores the hybrid candidates before context construction; integrated into the end-to-end pipeline. Evaluation of the reranked pipeline is still pending.
+- **Metadata filtering (V5)** — `tenant_id`, `document_type`, and `created_at` columns; shared filters applied in both vector and keyword branches; metadata-aware ingestion CLI (`store_document.py`) and filter propagation through `rag.ask`. Basic tenant isolation works; full auth-driven multi-tenancy is still ahead.
 
 ### 16.3 Still ahead from the original roadmap
 
 - **Advanced RAG:** query rewriting, multi-query RAG, HyDE (Hypothetical Document Embeddings), parent-child retrieval, contextual retrieval, Graph RAG (moving from `chunks → vectors` toward `entities → relationships → graph`)
-- **Production RAG:** caching, async ingestion, Kafka-driven ingestion, background workers, rate limiting, auth, multi-tenancy, observability, cost tracking, streaming, retries, dead-letter queues, document versioning
+- **Production RAG:** caching, async ingestion, Kafka-driven ingestion, background workers, rate limiting, auth, full multi-tenancy (authenticated tenant identity + row-level security), observability, cost tracking, streaming, retries, dead-letter queues, document versioning
 - **Project phases:** FastAPI service, conversation history, citations
 - **Frameworks (deliberately last):** LangChain, LlamaIndex, LangGraph, agents, tools, structured output, function/tool calling
 
@@ -2925,6 +2951,15 @@ LLM              →  GENERATE
 2. Why is the reranker applied to the hybrid candidate set instead of the whole database?
 3. What does reranking change about the `[Source N]` citations the LLM sees?
 4. If hybrid search already produces an RRF ranking, why reorder it again?
+
+### After implementing metadata filtering
+
+1. Why must filtering happen in the `WHERE` clause rather than after ranking?
+2. Why do the vector and keyword branches need the *same* filters to return consistent results?
+3. Why is `tenant_id` free text here, and when would `UUID` be a better choice?
+4. Why must `tenant_id` come from authenticated server-side identity rather than a request parameter?
+5. What happens to existing rows when new metadata columns are added, and how do you backfill them?
+6. Why does an unfiltered query still return tenant-scoped data, and why is that a risk in production?
 
 ---
 

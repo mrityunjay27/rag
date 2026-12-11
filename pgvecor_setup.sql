@@ -11,6 +11,17 @@ ADD COLUMN document_id UUID,
 ADD COLUMN source TEXT,
 ADD COLUMN chunk_index INTEGER;
 
+-- Metadata filtering columns (Lesson 13).
+-- Existing rows keep NULL until they are re-ingested or backfilled.
+ALTER TABLE document_chunks
+ADD COLUMN IF NOT EXISTS tenant_id TEXT,
+ADD COLUMN IF NOT EXISTS document_type VARCHAR(50),
+ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+
+-- Speed up tenant-scoped queries, which are the common multi-tenant case.
+CREATE INDEX IF NOT EXISTS document_chunks_tenant_id_idx
+ON document_chunks (tenant_id);
+
 
 \d document_chunks
 SELECT id, content

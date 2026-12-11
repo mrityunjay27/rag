@@ -2,12 +2,16 @@ from app.db.database import get_connection
 
 from app.embeddings.embedder import generate_embedding
 
+from app.retrieval.filters import build_metadata_filters
+
 
 def search(
     query: str,
     top_k: int = 2,
     similarity_threshold: float = 0.5,
     source: str | None = None,
+    tenant_id: str | None = None,
+    document_type: str | None = None,
 ):
 
     # Generate embedding for the user's query
@@ -23,51 +27,36 @@ def search(
     # <=> operator is used for cosine distance in pgvector.
     # 1 - cosine distance gives us similarity score.
 
-    if source:
+    conditions, filter_params = build_metadata_filters(
+        source=source,
+        tenant_id=tenant_id,
+        document_type=document_type,
+    )
 
-        cursor.execute(
-            """
-            SELECT
-                content,
-                source,
-                chunk_index,
-                1 - (embedding <=> %s::vector) AS similarity
-            FROM document_chunks
-            WHERE source = %s
-              AND 1 - (embedding <=> %s::vector) >= %s
-            ORDER BY similarity DESC
-            LIMIT %s
-            """,
-            (
-                query_vector,
-                source,
-                query_vector,
-                similarity_threshold,
-                top_k,
-            ),
-        )
+    conditions.append("1 - (embedding <=> %s::vector) >= %s")
 
-    else:
+    where_clause = " AND ".join(conditions)
 
-        cursor.execute(
-            """
-            SELECT
-                content,
-                source,
-                chunk_index,
-                1 - (embedding <=> %s::vector) AS similarity
-            FROM document_chunks
-            WHERE 1 - (embedding <=> %s::vector) >= %s
-            ORDER BY similarity DESC
-            LIMIT %s
-            """,
-            (
-                query_vector,
-                query_vector,
-                similarity_threshold,
-                top_k,
-            ),
-        )
+    cursor.execute(
+        f"""
+        SELECT
+            content,
+            source,
+            chunk_index,
+            1 - (embedding <=> %s::vector) AS similarity
+        FROM document_chunks
+        WHERE {where_clause}
+        ORDER BY similarity DESC
+        LIMIT %s
+        """,
+        (
+            query_vector,
+            *filter_params,
+            query_vector,
+            similarity_threshold,
+            top_k,
+        ),
+    )
 
     results = cursor.fetchall()
 
