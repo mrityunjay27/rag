@@ -1,5 +1,6 @@
 import re
 
+from app.retrieval.query_transformer import rewrite_query
 from app.retrieval.hybrid_search import hybrid_search
 from app.retrieval.reranker import rerank
 from app.generation.context_builder import build_context
@@ -50,9 +51,12 @@ def ask(
     source: str | None = None,
     tenant_id: str | None = None,
     document_type: str | None = None,
+    conversation_history: str | None = None,
 ):
-    """Run the full RAG pipeline: retrieve → rerank → build context → generate.
+    """Run the full RAG pipeline: rewrite → retrieve → rerank → context → generate.
 
+    The query is rewritten for retrieval (resolving ambiguity from
+    `conversation_history`), while the original `query` is used for generation.
     `source`, `tenant_id`, and `document_type` restrict retrieval. Returns the
     generated answer with citations resolved to file and chunk metadata.
     """
@@ -64,10 +68,26 @@ def ask(
 
     print(query)
 
+    # Rewrite the query into a clear, standalone form for retrieval only.
+    retrieval_query = rewrite_query(
+        query=query,
+        conversation_history=conversation_history,
+    )
+
+    if not retrieval_query:
+        retrieval_query = query
+
+    print("\n")
+    print("=" * 80)
+    print("REWRITTEN QUERY (used for retrieval)")
+    print("=" * 80)
+
+    print(retrieval_query)
+
     # tenant_id must come from authenticated server-side identity in production,
     # never from an untrusted request parameter.
     hybrid_results = hybrid_search(
-        query=query,
+        query=retrieval_query,
         top_k=top_k,
         similarity_threshold=similarity_threshold,
         source=source,
@@ -77,10 +97,37 @@ def ask(
 
     # Re-rank the candidates with a cross-encoder before building context
     results = rerank(
-        query=query,
+        query=retrieval_query,
         results=hybrid_results,
         top_k=top_k,
     )
+
+    # --- Optional advanced retrieval strategies (disabled) -------------------
+    # These helpers run their own retrieval AND reranking, so they replace the
+    # hybrid_search + rerank block above. Uncomment one of them to try it.
+    #
+    # from app.retrieval.multi_query import multi_query_search
+    #
+    # results = multi_query_search(
+    #     query=retrieval_query,
+    #     top_k=top_k,
+    #     similarity_threshold=similarity_threshold,
+    #     source=source,
+    #     tenant_id=tenant_id,
+    #     document_type=document_type,
+    # )
+    #
+    # from app.retrieval.step_back import step_back_search
+    #
+    # results = step_back_search(
+    #     query=retrieval_query,
+    #     top_k=top_k,
+    #     similarity_threshold=similarity_threshold,
+    #     source=source,
+    #     tenant_id=tenant_id,
+    #     document_type=document_type,
+    # )
+    # -------------------------------------------------------------------------
 
     print("\n")
     print("=" * 80)

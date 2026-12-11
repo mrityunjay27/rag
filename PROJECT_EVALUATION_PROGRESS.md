@@ -21,6 +21,15 @@ Hybrid + Rerank   Metrics           LLM Answer
 ```
 
 ### 1. Retrieval Layer (`app/retrieval/`)
+- **`query_transformer.py`**: Rewrites the user query before retrieval
+  - `rewrite_query(query, conversation_history=None)` uses Groq to produce a clear, standalone query
+  - Resolves ambiguous references (e.g. "it") from conversation history; returns only the rewritten query
+- **`multi_query.py`**: Multi-query retrieval (opt-in)
+  - `generate_query_variations()` produces 3 unique variations; `multi_query_search()` runs hybrid search per query, fuses with multi-list RRF, then reranks
+  - Not wired into `rag.py`; integration is kept as commented code
+- **`step_back.py`**: Step-back prompting (opt-in)
+  - `generate_step_back_query()` produces a broader question; `step_back_search()` retrieves with both the original and broader query, fuses with RRF, then reranks
+  - Not wired into `rag.py`; integration is kept as commented code
 - **`filters.py`**: Builds shared metadata filter SQL
   - `build_metadata_filters(source, tenant_id, document_type)` returns parameterized `WHERE` conditions
   - Used by both the vector and keyword branches so they filter identically
@@ -37,6 +46,7 @@ Hybrid + Rerank   Metrics           LLM Answer
   - Returns tuples: `(content, source, chunk_index, score)`
 - **`hybrid_search.py`**: Combines vector + keyword results using Reciprocal Rank Fusion (RRF)
   - Keys chunks by `(source, chunk_index)` and sums `1 / (k + rank)` across both ranked lists (`k = 60`)
+  - `reciprocal_rank_fusion_many()` generalizes this to N ranked lists (used by multi-query and step-back)
   - Accepts `similarity_threshold`, `source`, `tenant_id`, and `document_type`, passing all filters to both branches
   - Returns `(chunk, rrf_score)` pairs
 - **`reranker.py`**: Re-scores hybrid candidates with a cross-encoder
@@ -47,10 +57,10 @@ Hybrid + Rerank   Metrics           LLM Answer
 **Current end-to-end retrieval pipeline (`app/rag.py`):**
 
 ```text
-Metadata Filter → Hybrid Search (vector + keyword, RRF) → Reranking → Context Builder → LLM
+Query Rewrite → Metadata Filter → Hybrid Search (vector + keyword, RRF) → Reranking → Context Builder → LLM
 ```
 
-> **Status:** Metadata filtering, hybrid search, and reranking are integrated into `app/rag.py`. The evaluation runner still uses vector-only `vector_search`, so the filtered/hybrid/reranked pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
+> **Status:** Query rewriting, metadata filtering, hybrid search, and reranking are integrated into `app/rag.py`. The rewritten query is used for retrieval and reranking; the original query is used for generation. Multi-query retrieval and step-back prompting are implemented and smoke-tested but **not active** — their integration is commented out in `rag.py`. The evaluation runner still uses vector-only `vector_search`, so the full pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
 
 ### 1.1 Metadata Filtering
 
@@ -274,6 +284,24 @@ Prints the hybrid RRF ranking first, then the reranked results and cross-encoder
 python -m app.retrieval.test_metadata_filter
 ```
 Prints unfiltered results, results filtered to a matching `source`, and results for a non-matching `source` (expects none).
+
+### Query Rewriting Smoke Test
+```bash
+python -m app.retrieval.test_query_rewrite
+```
+Rewrites an ambiguous query using conversation history, then compares retrieval for the original vs. rewritten query.
+
+### Multi-Query Retrieval Smoke Test
+```bash
+python -m app.retrieval.test_multi_query
+```
+Generates 3 query variations, retrieves per variation, fuses with RRF, and prints the reranked results.
+
+### Step-Back Prompting Smoke Test
+```bash
+python -m app.retrieval.test_step_back
+```
+Generates a broader question, retrieves with both the original and broader query, and prints the fused reranked results.
 
 ### Ingest a Document
 ```bash

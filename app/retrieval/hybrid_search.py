@@ -2,70 +2,69 @@ from app.retrieval.vector_search import vector_search
 from app.retrieval.keyword_search import keyword_search
 
 
-def reciprocal_rank_fusion(
-    vector_results: list[tuple],
-    keyword_results: list[tuple],
+def reciprocal_rank_fusion_many(
+    ranked_lists: list[list[tuple]],
     k: int = 60,
 ) -> list[tuple]:
-    """Fuse two ranked result lists with Reciprocal Rank Fusion.
+    """Fuse any number of ranked result lists with Reciprocal Rank Fusion.
 
-    Chunks are keyed by `(source, chunk_index)`. Each chunk scores
-    `sum(1 / (k + rank))` across both lists; higher `k` flattens rank
-    differences. Returned order is descending by RRF score.
-
-    Returns `(chunk, rrf_score)` pairs.
+    Each inner list is ordered best-first and contains
+    `(content, source, chunk_index, score)` tuples. Chunks are keyed by
+    `(source, chunk_index)`, so repeats across lists accumulate score instead
+    of duplicating. Returns `(chunk, rrf_score)` pairs sorted by RRF score.
     """
 
     scores = {}
     documents = {}
 
-    # Process vector search results
-    for rank, result in enumerate(vector_results, start=1):
+    for results in ranked_lists:
 
-        content, source, chunk_index, similarity = result
+        for rank, result in enumerate(results, start=1):
 
-        key = (source, chunk_index)
+            content, source, chunk_index, score = result
 
-        documents[key] = result
+            key = (source, chunk_index)
 
-        scores[key] = scores.get(key, 0) + (
-            1 / (k + rank)
-        )
+            documents[key] = result
 
-    # Process keyword search results
-    for rank, result in enumerate(keyword_results, start=1):
+            scores[key] = scores.get(key, 0) + (
+                1 / (k + rank)
+            )
 
-        content, source, chunk_index, score = result
-
-        key = (source, chunk_index)
-
-        documents[key] = result
-
-        scores[key] = scores.get(key, 0) + (
-            1 / (k + rank)
-        )
-
-    # Sort documents by combined RRF score
     ranked_documents = sorted(
         scores.items(),
         key=lambda item: item[1],
         reverse=True,
     )
 
-    results = []
+    fused = []
 
     for key, rrf_score in ranked_documents:
 
-        result = documents[key]
-
-        results.append(
+        fused.append(
             (
-                result,
+                documents[key],
                 rrf_score,
             )
         )
 
-    return results
+    return fused
+
+
+def reciprocal_rank_fusion(
+    vector_results: list[tuple],
+    keyword_results: list[tuple],
+    k: int = 60,
+) -> list[tuple]:
+    """Fuse vector + keyword result lists with Reciprocal Rank Fusion."""
+
+    return reciprocal_rank_fusion_many(
+        ranked_lists=[
+            vector_results,
+            keyword_results,
+        ],
+        k=k,
+    )
 
 def hybrid_search(
     query: str,

@@ -2690,10 +2690,13 @@ relevant_document
 - **Hybrid retrieval (V3)** — Postgres keyword search + pgvector vector search, fused with Reciprocal Rank Fusion. Implemented in `app/retrieval/` and wired into `app/rag.py`.
 - **Reranking (V4)** — cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) re-scores the hybrid candidates before context construction; integrated into the end-to-end pipeline. Evaluation of the reranked pipeline is still pending.
 - **Metadata filtering (V5)** — `tenant_id`, `document_type`, and `created_at` columns; shared filters applied in both vector and keyword branches; metadata-aware ingestion CLI (`store_document.py`) and filter propagation through `rag.ask`. Basic tenant isolation works; full auth-driven multi-tenancy is still ahead.
+- **Query rewriting (V6)** — Groq rewrites ambiguous/conversational queries into standalone ones before retrieval. Integrated into `app/rag.py`: the rewritten query drives retrieval and reranking, the original drives generation.
+- **Multi-query retrieval (V7)** — `multi_query.py` generates 3 variations, runs hybrid search per variation, fuses with multi-list RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
+- **Step-back prompting (V8)** — `step_back.py` generates a broader question, retrieves with both queries, fuses with RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
 
 ### 16.3 Still ahead from the original roadmap
 
-- **Advanced RAG:** query rewriting, multi-query RAG, HyDE (Hypothetical Document Embeddings), parent-child retrieval, contextual retrieval, Graph RAG (moving from `chunks → vectors` toward `entities → relationships → graph`)
+- **Advanced RAG:** HyDE (Hypothetical Document Embeddings), parent-child retrieval, contextual retrieval, Graph RAG (moving from `chunks → vectors` toward `entities → relationships → graph`)
 - **Production RAG:** caching, async ingestion, Kafka-driven ingestion, background workers, rate limiting, auth, full multi-tenancy (authenticated tenant identity + row-level security), observability, cost tracking, streaming, retries, dead-letter queues, document versioning
 - **Project phases:** FastAPI service, conversation history, citations
 - **Frameworks (deliberately last):** LangChain, LlamaIndex, LangGraph, agents, tools, structured output, function/tool calling
@@ -2837,7 +2840,156 @@ LLM              →  GENERATE
 
 ---
 
-## 19. Self-Check Question Bank
+## 19. Lesson 14 — Query Transformation
+
+Query transformation changes the query **before** retrieval, so the retriever searches with something clearer than the raw user text.
+
+### 19.1 Why we need it
+
+Consider:
+
+```text
+What happens when it expires?
+```
+
+The query is ambiguous — the retriever has no idea what **"it"** refers to. But if the conversation history shows the user was discussing **access tokens**, the query can be transformed into:
+
+```text
+What happens when an access token expires?
+```
+
+Now retrieval has a clear, self-contained query. The problem is not the vector database; it is that the input query carries too little information.
+
+### 19.2 What query transformation is
+
+Query transformation means modifying or expanding the user's original query before it reaches the retrieval system. The goal is to **improve retrieval quality without changing the user's intent**. The user's question is preserved; only its *retrieval form* changes.
+
+### 19.3 Techniques
+
+| Technique | Purpose |
+|---|---|
+| **Query rewriting** | Rewrite ambiguous queries into clear, standalone ones |
+| **Multi-query retrieval** | Generate several variations and retrieve with all of them |
+| **Step-back prompting** | Turn a specific question into a broader conceptual question |
+
+### 19.4 Query rewriting
+
+```text
+Original:     How does it work?
+Transformed:  How does JWT refresh token validation work?
+```
+
+Useful when the query contains pronouns, missing context, typos, or shorthand.
+
+### 19.5 Multi-query retrieval
+
+```text
+Original: How do refresh tokens work?
+
+Generated:
+1. How are refresh tokens used?
+2. How does an access token get renewed?
+3. What happens when an access token expires?
+```
+
+Retrieve documents for every variation, then **combine the ranked lists with RRF and rerank** the fused candidates. This improves recall: different phrasings surface different relevant chunks.
+
+### 19.6 Step-back prompting
+
+```text
+Original:  Why is my refresh token rejected?
+Step-back: How does refresh token validation work in JWT authentication?
+```
+
+The broader question targets conceptual background that the narrow question may not retrieve directly.
+
+### 19.7 What we'll implement
+
+1. Create `app/retrieval/query_transformer.py`.
+2. Use Groq to rewrite the user's query.
+3. Compare retrieval for the original and rewritten queries.
+4. Implement multi-query retrieval.
+5. Combine results with the existing RRF and reranker.
+6. Integrate the improved retrieval flow into `rag.py`.
+
+> **Key idea:** query transformation is a retrieval-time preprocessing step. It sits *before* `hybrid_search`, and its output must stay faithful to the user's intent — it clarifies the query, it does not answer it.
+
+### 19.8 Query rewriting implementation notes
+
+Query rewriting is now the first step of the end-to-end pipeline:
+
+```text
+Original query ── rewrite_query ──→ retrieval query
+                                     │
+                     hybrid_search + metadata filters + rerank
+                                     │
+                          context → LLM (original query)
+```
+
+- **Module** — `app/retrieval/query_transformer.py`; `rewrite_query(query, conversation_history=None)` uses Groq (`openai/gpt-oss-120b`, temperature 0).
+- **Behavior** — resolves pronouns/ambiguity from optional history, preserves intent, and returns only the rewritten query (never an answer). An empty result falls back to the original query.
+- **Two-query design** — the *rewritten* query drives retrieval and reranking; the *original* query drives answer generation, so the reply still answers what the user actually asked.
+- **Integration** — `rag.ask(query, ..., conversation_history=None)` rewrites first and prints a `REWRITTEN QUERY` block for transparency.
+- **Cost** — one extra LLM call per question. Worth it for short or conversational queries; can be skipped when the query is already explicit.
+
+Status:
+
+- **Implemented:** `app/retrieval/query_transformer.py`
+- **Integrated:** `app/rag.py` (`conversation_history` parameter)
+- **Manual smoke script:** `test_query_rewrite.py`
+- **Verified:** `"What happens when it expires?"` → `"What happens when an access token expires?"` end-to-end
+- **Not yet done:** evaluation of rewritten retrieval
+
+### 19.9 Multi-query retrieval implementation notes
+
+Instead of one query, retrieval runs several phrasings and fuses everything:
+
+```text
+Original query
+   │ generate_query_variations (Groq)
+   ├─ original
+   ├─ variation 1
+   ├─ variation 2
+   └─ variation 3
+        │ hybrid_search each (vector + keyword, filters)
+        │ multi-list RRF (dedup by source + chunk_index)
+        │ rerank against the original query
+        ▼
+     Top-K
+```
+
+- **Module** — `app/retrieval/multi_query.py`.
+- **Generation** — `generate_query_variations(query, num_variations=3)` returns the original plus up to 3 unique variations, parsed line-by-line and deduped.
+- **Fusion** — `reciprocal_rank_fusion_many(ranked_lists)` generalizes RRF to N ranked lists; `reciprocal_rank_fusion` is now a thin wrapper over it. Chunks repeat across lists only by accumulating score, never by duplicating entries.
+- **Search** — `multi_query_search(...)` runs `hybrid_search` per variation with the same filters, fuses, then reranks against the original query. Returns reranked tuples, or fused pairs when `rerank_results=False`.
+- **Why** — different phrasings surface different chunks, improving recall; RRF keeps cross-query agreement dominant.
+- **Status** — implemented and manually verified; **not wired into `rag.py`** (integration kept as commented code).
+
+### 19.10 Step-back prompting implementation notes
+
+A broader question is retrieved alongside the original:
+
+```text
+Original:  Why does my refresh token become invalid?
+Step-back: What factors can cause a refresh token to become invalid?
+        │ hybrid_search(original) + hybrid_search(step-back)
+        │ RRF (dedup by source + chunk_index)
+        │ rerank against the original query
+        ▼
+      Top-K
+```
+
+- **Module** — `app/retrieval/step_back.py`.
+- **Generation** — `generate_step_back_query(query)` asks Groq for one broader conceptual question.
+- **Search** — `step_back_search(...)` retrieves with both the original and the broader query, fuses with RRF, then reranks against the original.
+- **Why** — the broader question pulls in background/definitional context that a narrow question may miss.
+- **Status** — implemented and manually verified; **not wired into `rag.py`** (integration kept as commented code).
+
+> **Query transformation is now feature-complete:** rewriting (active), multi-query and step-back (available, opt-in).
+
+---
+
+## 20. Self-Check Question Bank
 
 ### After Lesson 1 (LLM fundamentals)
 
@@ -2960,6 +3112,15 @@ LLM              →  GENERATE
 4. Why must `tenant_id` come from authenticated server-side identity rather than a request parameter?
 5. What happens to existing rows when new metadata columns are added, and how do you backfill them?
 6. Why does an unfiltered query still return tenant-scoped data, and why is that a risk in production?
+
+### After Lesson 14 (Query Transformation)
+
+1. Why can an ambiguous query like "What happens when it expires?" retrieve poorly even with good embeddings?
+2. What is the difference between query rewriting and answering the question?
+3. How does multi-query retrieval improve recall, and what does it cost?
+4. Why combine multi-query results with RRF instead of concatenating them?
+5. When would step-back prompting retrieve better evidence than the original query?
+6. Where does query transformation sit relative to filtering, hybrid search, reranking, and generation?
 
 ---
 
