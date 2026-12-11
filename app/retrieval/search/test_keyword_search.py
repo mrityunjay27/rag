@@ -1,4 +1,4 @@
-from app.retrieval.keyword_search import keyword_search
+from app.retrieval.search.keyword_search import keyword_search
 
 
 results = keyword_search(

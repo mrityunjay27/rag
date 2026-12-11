@@ -1,5 +1,5 @@
-from app.retrieval.query_transformer import rewrite_query
-from app.retrieval.hybrid_search import hybrid_search
+from app.retrieval.query_transformer.query_rewriting import rewrite_query
+from app.retrieval.search.hybrid_search import hybrid_search
 
 
 conversation_history = """

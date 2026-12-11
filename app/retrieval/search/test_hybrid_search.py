@@ -1,4 +1,4 @@
-from app.retrieval.hybrid_search import hybrid_search
+from app.retrieval.search.hybrid_search import hybrid_search
 
 
 results = hybrid_search(

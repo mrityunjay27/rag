@@ -1,4 +1,4 @@
-from app.retrieval.step_back import (
+from app.retrieval.query_transformer.step_back_prompting import (
     generate_step_back_query,
     step_back_search,
 )

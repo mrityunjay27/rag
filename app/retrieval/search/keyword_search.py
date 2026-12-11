@@ -1,6 +1,6 @@
 from app.db.database import get_connection
 
-from app.retrieval.filters import build_metadata_filters
+from app.retrieval.search.filters import build_metadata_filters
 
 
 def keyword_search(

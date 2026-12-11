@@ -1,8 +1,8 @@
 import re
 
-from app.retrieval.query_transformer import rewrite_query
-from app.retrieval.hybrid_search import hybrid_search
-from app.retrieval.reranker import rerank
+from app.retrieval.query_transformer.query_rewriting import rewrite_query
+from app.retrieval.search.hybrid_search import hybrid_search
+from app.retrieval.rerank.reranker import rerank
 from app.generation.context_builder import build_context
 from app.generation.generator import generate_answer
 
@@ -106,7 +106,7 @@ def ask(
     # These helpers run their own retrieval AND reranking, so they replace the
     # hybrid_search + rerank block above. Uncomment one of them to try it.
     #
-    # from app.retrieval.multi_query import multi_query_search
+    # from app.retrieval.query_transformer.multi_query_retrieval import multi_query_search
     #
     # results = multi_query_search(
     #     query=retrieval_query,
@@ -117,7 +117,7 @@ def ask(
     #     document_type=document_type,
     # )
     #
-    # from app.retrieval.step_back import step_back_search
+    # from app.retrieval.query_transformer.step_back_prompting import step_back_search
     #
     # results = step_back_search(
     #     query=retrieval_query,

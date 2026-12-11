@@ -21,38 +21,22 @@ Hybrid + Rerank   Metrics           LLM Answer
 ```
 
 ### 1. Retrieval Layer (`app/retrieval/`)
-- **`query_transformer.py`**: Rewrites the user query before retrieval
-  - `rewrite_query(query, conversation_history=None)` uses Groq to produce a clear, standalone query
-  - Resolves ambiguous references (e.g. "it") from conversation history; returns only the rewritten query
-- **`multi_query.py`**: Multi-query retrieval (opt-in)
-  - `generate_query_variations()` produces 3 unique variations; `multi_query_search()` runs hybrid search per query, fuses with multi-list RRF, then reranks
-  - Not wired into `rag.py`; integration is kept as commented code
-- **`step_back.py`**: Step-back prompting (opt-in)
-  - `generate_step_back_query()` produces a broader question; `step_back_search()` retrieves with both the original and broader query, fuses with RRF, then reranks
-  - Not wired into `rag.py`; integration is kept as commented code
-- **`filters.py`**: Builds shared metadata filter SQL
-  - `build_metadata_filters(source, tenant_id, document_type)` returns parameterized `WHERE` conditions
-  - Used by both the vector and keyword branches so they filter identically
-- **`vector_search.py`**: Implements vector similarity search using pgvector (`vector_search()`)
-  - Uses cosine distance (`<=>` operator in pgvector)
-  - Converts similarity: `1 - cosine_distance` to get similarity score
-  - Supports metadata filters (`source`, `tenant_id`, `document_type`), similarity threshold, and top_k
-  - Returns tuples: `(content, source, chunk_index, similarity)`
-- **`keyword_search.py`**: Implements Postgres full-text keyword search
-  - Matches `to_tsvector('english', content)` against `websearch_to_tsquery('english', query)`
-  - Ranks with `ts_rank_cd`
-  - Backed by the GIN index `document_chunks_content_fts_idx` (see `pgvecor_setup.sql`)
-  - Applies the same metadata filters (`source`, `tenant_id`, `document_type`) as vector search
-  - Returns tuples: `(content, source, chunk_index, score)`
-- **`hybrid_search.py`**: Combines vector + keyword results using Reciprocal Rank Fusion (RRF)
-  - Keys chunks by `(source, chunk_index)` and sums `1 / (k + rank)` across both ranked lists (`k = 60`)
-  - `reciprocal_rank_fusion_many()` generalizes this to N ranked lists (used by multi-query and step-back)
-  - Accepts `similarity_threshold`, `source`, `tenant_id`, and `document_type`, passing all filters to both branches
-  - Returns `(chunk, rrf_score)` pairs
-- **`reranker.py`**: Re-scores hybrid candidates with a cross-encoder
-  - Model: `cross-encoder/ms-marco-MiniLM-L-6-v2` (SentenceTransformers `CrossEncoder`)
-  - Pairs the query with each chunk, scores them, sorts descending, and trims to `top_k`
-  - Returns tuples: `(content, source, chunk_index, rerank_score)`
+
+Organized into three packages by concern. Tests live next to the code they cover (`test_*.py` inside each package).
+
+**`query_transformer/`** — transform the query before retrieval
+- **`query_rewriting.py`**: `rewrite_query(query, conversation_history=None)` uses Groq to produce a clear, standalone query; resolves ambiguous references (e.g. "it") from conversation history
+- **`multi_query_retrieval.py`**: `generate_query_variations()` produces 3 unique variations; `multi_query_search()` runs hybrid search per query, fuses with multi-list RRF, then reranks (opt-in, commented in `rag.py`)
+- **`step_back_prompting.py`**: `generate_step_back_query()` produces a broader question; `step_back_search()` retrieves with both the original and broader query, fuses with RRF, then reranks (opt-in, commented in `rag.py`)
+
+**`search/`** — retrieve and filter chunks
+- **`filters.py`**: `build_metadata_filters(source, tenant_id, document_type)` returns parameterized `WHERE` conditions shared by both search branches
+- **`vector_search.py`**: pgvector cosine similarity search (`vector_search()`); supports metadata filters, similarity threshold, top_k; returns `(content, source, chunk_index, similarity)`
+- **`keyword_search.py`**: Postgres full-text search (`to_tsvector` / `websearch_to_tsquery`, ranked with `ts_rank_cd`), backed by the GIN index; applies the same metadata filters; returns `(content, source, chunk_index, score)`
+- **`hybrid_search.py`**: fuses vector + keyword with RRF (`k = 60`); `reciprocal_rank_fusion_many()` generalizes this to N ranked lists (used by multi-query/step-back); returns `(chunk, rrf_score)` pairs
+
+**`rerank/`** — reorder candidates
+- **`reranker.py`**: cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2` re-scores `(query, chunk)` pairs, sorts descending, trims to `top_k`; returns `(content, source, chunk_index, rerank_score)`
 
 **Current end-to-end retrieval pipeline (`app/rag.py`):**
 
@@ -69,7 +53,7 @@ Filtering happens in the SQL `WHERE` clause, before ranking, so disallowed rows 
 - **Columns added** (`pgvecor_setup.sql`): `tenant_id TEXT`, `document_type VARCHAR(50)`, `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`, plus a `tenant_id` btree index.
 - **Supported filters:** `source`, `tenant_id` (free text), `document_type` — applied consistently in vector and keyword search.
 - **Isolation:** a tenant query returns only that tenant's chunks; other tenants' rows are excluded at the database level, not after ranking.
-- **Threading:** `rag.ask → hybrid_search → search / keyword_search` all forward the filters, so reranking only ever sees permitted chunks.
+- **Threading:** `rag.ask → hybrid_search → vector_search / keyword_search` all forward the filters, so reranking only ever sees permitted chunks.
 - **Security:** in production, `tenant_id` must come from authenticated server-side identity, never from an untrusted request parameter.
 
 ```text
@@ -275,31 +259,31 @@ This runs retrieval evaluation for k=[1, 2], computing:
 
 ### Reranker Smoke Test
 ```bash
-python -m app.retrieval.test_reranker
+python -m app.retrieval.rerank.test_reranker
 ```
 Prints the hybrid RRF ranking first, then the reranked results and cross-encoder scores.
 
 ### Metadata Filtering Smoke Test
 ```bash
-python -m app.retrieval.test_metadata_filter
+python -m app.retrieval.search.test_metadata_filter
 ```
 Prints unfiltered results, results filtered to a matching `source`, and results for a non-matching `source` (expects none).
 
 ### Query Rewriting Smoke Test
 ```bash
-python -m app.retrieval.test_query_rewrite
+python -m app.retrieval.query_transformer.test_query_rewriting
 ```
 Rewrites an ambiguous query using conversation history, then compares retrieval for the original vs. rewritten query.
 
 ### Multi-Query Retrieval Smoke Test
 ```bash
-python -m app.retrieval.test_multi_query
+python -m app.retrieval.query_transformer.test_multi_query_retrieval
 ```
 Generates 3 query variations, retrieves per variation, fuses with RRF, and prints the reranked results.
 
 ### Step-Back Prompting Smoke Test
 ```bash
-python -m app.retrieval.test_step_back
+python -m app.retrieval.query_transformer.test_step_back_prompting
 ```
 Generates a broader question, retrieves with both the original and broader query, and prints the fused reranked results.
 

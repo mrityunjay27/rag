@@ -1,4 +1,4 @@
-from app.retrieval.vector_search import vector_search
+from app.retrieval.search.vector_search import vector_search
 from app.generation.context_builder import build_context
 
 

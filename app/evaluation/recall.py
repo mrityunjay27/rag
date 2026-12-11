@@ -1,4 +1,4 @@
-from app.retrieval.vector_search import vector_search
+from app.retrieval.search.vector_search import vector_search
 
 
 def calculate_recall_at_k(

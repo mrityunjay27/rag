@@ -2536,8 +2536,8 @@ Query ─┬─ Vector search  (pgvector cosine) ─┐
 
 Status at the time of writing:
 
-- **Implemented and compiling:** `app/retrieval/keyword_search.py`, `app/retrieval/hybrid_search.py`
-- **Manual smoke scripts only:** `test_keyword_search.py`, `test_hybrid_search.py` (print output, no assertions)
+- **Implemented and compiling:** `app/retrieval/search/keyword_search.py`, `app/retrieval/search/hybrid_search.py`
+- **Manual smoke scripts only:** `app/retrieval/search/test_keyword_search.py`, `app/retrieval/search/test_hybrid_search.py` (print output, no assertions)
 - **Wired into `app/rag.py`** — the end-to-end pipeline now uses hybrid search, followed by reranking
 - **Not yet evaluated** — the evaluation runner and metric modules still import vector-only `vector_search`
 - **Not yet capped to `top_k` after fusion** — can return up to `2 * top_k` unique chunks (reranking then trims to `top_k`)
@@ -2560,8 +2560,8 @@ Query + Hybrid candidates → Cross-Encoder (query, chunk) pairs
 
 Status:
 
-- **Implemented:** `app/retrieval/reranker.py`
-- **Manual smoke script:** `test_reranker.py` (prints the RRF ranking, then the reranked results and scores)
+- **Implemented:** `app/retrieval/rerank/reranker.py`
+- **Manual smoke script:** `app/retrieval/rerank/test_reranker.py` (prints the RRF ranking, then the reranked results and scores)
 - **Integrated:** `app/rag.py` now runs hybrid search followed by reranking
 - **Not yet evaluated:** the evaluation runner still compares vector-only retrieval
 
@@ -2576,16 +2576,16 @@ User Query → SQL WHERE tenant_id = :tenant (+ vector/keyword ranking) → Top-
 - **Schema** — `document_chunks` gained `tenant_id TEXT`, `document_type VARCHAR(50)`, and `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`, plus a btree index on `tenant_id`.
 - **Free-text tenant ids** — `tenant_id` is `TEXT`, not `UUID`, so identifiers like `11213` or `company-a` are valid.
 - **Ingestion** — `store_document(file_path, tenant_id, document_type)` writes metadata with each chunk. A management-style CLI wraps it: `python store_document.py --file auth.md --tenant_id 11213 --document_type text`.
-- **Shared filters** — `app/retrieval/filters.py` builds parameterized conditions for `source`, `tenant_id`, and `document_type`, so the vector and keyword branches cannot drift apart.
+- **Shared filters** — `app/retrieval/search/filters.py` builds parameterized conditions for `source`, `tenant_id`, and `document_type`, so the vector and keyword branches cannot drift apart.
 - **Both branches filtered** — the vector branch and the keyword branch now apply the same `WHERE` conditions; earlier only the vector branch honoured `source`.
 - **Propagation** — `hybrid_search` forwards all filters to both branches, and `rag.ask` forwards them to `hybrid_search`, so reranking and context construction only ever see permitted chunks.
 - **Tenant isolation check** — the same query under tenant `A` returned that tenant's chunks, while tenant `B` returned none.
 
 Status:
 
-- **Implemented:** `app/retrieval/filters.py`, filtering in `vector_search.py` and `keyword_search.py`, filter pass-through in `hybrid_search.py` and `rag.py`
+- **Implemented:** `app/retrieval/search/filters.py`, filtering in `search/vector_search.py` and `search/keyword_search.py`, filter pass-through in `search/hybrid_search.py` and `rag.py`
 - **CLI:** `store_document.py` (repo root) or `python -m app.ingestion.store`
-- **Manual smoke script:** `test_metadata_filter.py`
+- **Manual smoke script:** `app/retrieval/search/test_metadata_filter.py`
 - **Backfill behavior:** existing rows keep `NULL` metadata until re-ingested or updated; unfiltered queries still return them
 - **Security caveat:** `tenant_id` must come from authenticated server-side identity in production, never from a client request parameter
 - **Not yet evaluated:** the evaluation runner still scores vector-only, unfiltered retrieval
@@ -2691,8 +2691,8 @@ relevant_document
 - **Reranking (V4)** — cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) re-scores the hybrid candidates before context construction; integrated into the end-to-end pipeline. Evaluation of the reranked pipeline is still pending.
 - **Metadata filtering (V5)** — `tenant_id`, `document_type`, and `created_at` columns; shared filters applied in both vector and keyword branches; metadata-aware ingestion CLI (`store_document.py`) and filter propagation through `rag.ask`. Basic tenant isolation works; full auth-driven multi-tenancy is still ahead.
 - **Query rewriting (V6)** — Groq rewrites ambiguous/conversational queries into standalone ones before retrieval. Integrated into `app/rag.py`: the rewritten query drives retrieval and reranking, the original drives generation.
-- **Multi-query retrieval (V7)** — `multi_query.py` generates 3 variations, runs hybrid search per variation, fuses with multi-list RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
-- **Step-back prompting (V8)** — `step_back.py` generates a broader question, retrieves with both queries, fuses with RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
+- **Multi-query retrieval (V7)** — `app/retrieval/query_transformer/multi_query_retrieval.py` generates 3 variations, runs hybrid search per variation, fuses with multi-list RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
+- **Step-back prompting (V8)** — `app/retrieval/query_transformer/step_back_prompting.py` generates a broader question, retrieves with both queries, fuses with RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
 
 ### 16.3 Still ahead from the original roadmap
 
@@ -2905,7 +2905,7 @@ The broader question targets conceptual background that the narrow question may 
 
 ### 19.7 What we'll implement
 
-1. Create `app/retrieval/query_transformer.py`.
+1. Create `app/retrieval/query_transformer/query_rewriting.py`.
 2. Use Groq to rewrite the user's query.
 3. Compare retrieval for the original and rewritten queries.
 4. Implement multi-query retrieval.
@@ -2926,7 +2926,7 @@ Original query ── rewrite_query ──→ retrieval query
                           context → LLM (original query)
 ```
 
-- **Module** — `app/retrieval/query_transformer.py`; `rewrite_query(query, conversation_history=None)` uses Groq (`openai/gpt-oss-120b`, temperature 0).
+- **Module** — `app/retrieval/query_transformer/query_rewriting.py`; `rewrite_query(query, conversation_history=None)` uses Groq (`openai/gpt-oss-120b`, temperature 0).
 - **Behavior** — resolves pronouns/ambiguity from optional history, preserves intent, and returns only the rewritten query (never an answer). An empty result falls back to the original query.
 - **Two-query design** — the *rewritten* query drives retrieval and reranking; the *original* query drives answer generation, so the reply still answers what the user actually asked.
 - **Integration** — `rag.ask(query, ..., conversation_history=None)` rewrites first and prints a `REWRITTEN QUERY` block for transparency.
@@ -2934,9 +2934,9 @@ Original query ── rewrite_query ──→ retrieval query
 
 Status:
 
-- **Implemented:** `app/retrieval/query_transformer.py`
+- **Implemented:** `app/retrieval/query_transformer/query_rewriting.py`
 - **Integrated:** `app/rag.py` (`conversation_history` parameter)
-- **Manual smoke script:** `test_query_rewrite.py`
+- **Manual smoke script:** `app/retrieval/query_transformer/test_query_rewriting.py`
 - **Verified:** `"What happens when it expires?"` → `"What happens when an access token expires?"` end-to-end
 - **Not yet done:** evaluation of rewritten retrieval
 
@@ -2958,7 +2958,7 @@ Original query
      Top-K
 ```
 
-- **Module** — `app/retrieval/multi_query.py`.
+- **Module** — `app/retrieval/query_transformer/multi_query_retrieval.py`.
 - **Generation** — `generate_query_variations(query, num_variations=3)` returns the original plus up to 3 unique variations, parsed line-by-line and deduped.
 - **Fusion** — `reciprocal_rank_fusion_many(ranked_lists)` generalizes RRF to N ranked lists; `reciprocal_rank_fusion` is now a thin wrapper over it. Chunks repeat across lists only by accumulating score, never by duplicating entries.
 - **Search** — `multi_query_search(...)` runs `hybrid_search` per variation with the same filters, fuses, then reranks against the original query. Returns reranked tuples, or fused pairs when `rerank_results=False`.
@@ -2979,7 +2979,7 @@ Step-back: What factors can cause a refresh token to become invalid?
       Top-K
 ```
 
-- **Module** — `app/retrieval/step_back.py`.
+- **Module** — `app/retrieval/query_transformer/step_back_prompting.py`.
 - **Generation** — `generate_step_back_query(query)` asks Groq for one broader conceptual question.
 - **Search** — `step_back_search(...)` retrieves with both the original and the broader query, fuses with RRF, then reranks against the original.
 - **Why** — the broader question pulls in background/definitional context that a narrow question may miss.

@@ -1,4 +1,4 @@
-from app.retrieval.hybrid_search import hybrid_search
+from app.retrieval.search.hybrid_search import hybrid_search
 
 
 query = "What happens when an access token expires?"

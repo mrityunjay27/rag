@@ -1,4 +1,4 @@
-from app.retrieval.multi_query import (
+from app.retrieval.query_transformer.multi_query_retrieval import (
     generate_query_variations,
     multi_query_search,
 )

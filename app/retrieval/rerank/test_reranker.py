@@ -1,5 +1,5 @@
-from app.retrieval.hybrid_search import hybrid_search
-from app.retrieval.reranker import rerank
+from app.retrieval.search.hybrid_search import hybrid_search
+from app.retrieval.rerank.reranker import rerank
 
 
 query = "What happens when an access token expires?"

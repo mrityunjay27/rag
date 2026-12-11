@@ -3,11 +3,11 @@ import os
 from dotenv import load_dotenv
 from groq import Groq
 
-from app.retrieval.hybrid_search import (
+from app.retrieval.search.hybrid_search import (
     hybrid_search,
     reciprocal_rank_fusion_many,
 )
-from app.retrieval.reranker import rerank
+from app.retrieval.rerank.reranker import rerank
 
 
 # Load environment variables from .env file
