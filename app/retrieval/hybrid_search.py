@@ -62,12 +62,15 @@ def reciprocal_rank_fusion(
 def hybrid_search(
     query: str,
     top_k: int = 5,
+    similarity_threshold: float = 0.0,
+    source: str | None = None,
 ) -> list[tuple]:
 
     vector_results = search(
         query=query,
         top_k=top_k,
-        similarity_threshold=0.0,
+        similarity_threshold=similarity_threshold,
+        source=source,
     )
 
     keyword_results = keyword_search(

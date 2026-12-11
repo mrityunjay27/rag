@@ -17,7 +17,7 @@ RAG SYSTEM
   RETRIEVAL    EVALUATION        GENERATION
     │              │                 │
     ↓              ↓                 ↓
-Vector + Keyword  Metrics           LLM Answer
+Hybrid + Rerank   Metrics           LLM Answer
 ```
 
 ### 1. Retrieval Layer (`app/retrieval/`)
@@ -33,9 +33,20 @@ Vector + Keyword  Metrics           LLM Answer
   - Returns tuples: `(content, source, chunk_index, score)`
 - **`hybrid_search.py`**: Combines vector + keyword results using Reciprocal Rank Fusion (RRF)
   - Keys chunks by `(source, chunk_index)` and sums `1 / (k + rank)` across both ranked lists (`k = 60`)
+  - Accepts `similarity_threshold` and `source`, passed through to the vector branch
   - Returns `(chunk, rrf_score)` pairs
+- **`reranker.py`**: Re-scores hybrid candidates with a cross-encoder
+  - Model: `cross-encoder/ms-marco-MiniLM-L-6-v2` (SentenceTransformers `CrossEncoder`)
+  - Pairs the query with each chunk, scores them, sorts descending, and trims to `top_k`
+  - Returns tuples: `(content, source, chunk_index, rerank_score)`
 
-> **Status:** Hybrid search is implemented and compiles, but is **not yet wired into `app/rag.py`** or the evaluation runner — both still use vector-only `search`. It is also not yet capped to `top_k` after fusion.
+**Current end-to-end retrieval pipeline (`app/rag.py`):**
+
+```text
+Hybrid Search (vector + keyword, RRF) → Reranking → Context Builder → LLM
+```
+
+> **Status:** Hybrid search and reranking are integrated into `app/rag.py`. The evaluation runner still uses vector-only `search`, so the reranked pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
 
 ### 2. Embeddings Layer (`app/embeddings/`)
 - **`embedder.py`**: Generates embeddings using SentenceTransformer
@@ -63,7 +74,7 @@ The evaluation module is organized into modular metric files. Each retrieval met
 
 ### RETRIEVAL EVALUATION
 
-These metrics assess whether we retrieved the right context from the vector store.
+These metrics assess whether we retrieved the right context from the retrieval pipeline.
 
 #### 1. Recall@K (`recall.py`)
 **What it means:** Did we retrieve the relevant evidence within the top K results?
@@ -229,6 +240,14 @@ This runs retrieval evaluation for k=[1, 2], computing:
 - Precision@K (per query + overall)
 - Reciprocal Rank (per query + MRR@K overall)
 - Context Relevance@K (per query via LLM judge + overall percentage)
+
+> **Note:** The evaluation runner currently uses vector-only `search`. Hybrid search and reranking are integrated into `app/rag.py` but not yet part of the evaluation comparison.
+
+### Reranker Smoke Test
+```bash
+python app/retrieval/test_reranker.py
+```
+Prints the hybrid RRF ranking first, then the reranked results and cross-encoder scores.
 
 ## Key Learnings
 

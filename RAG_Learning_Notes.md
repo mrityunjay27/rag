@@ -2538,9 +2538,32 @@ Status at the time of writing:
 
 - **Implemented and compiling:** `app/retrieval/keyword_search.py`, `app/retrieval/hybrid_search.py`
 - **Manual smoke scripts only:** `test_keyword_search.py`, `test_hybrid_search.py` (print output, no assertions)
-- **Not yet wired into `app/rag.py`** — the end-to-end pipeline still uses vector-only `search`
+- **Wired into `app/rag.py`** — the end-to-end pipeline now uses hybrid search, followed by reranking
 - **Not yet evaluated** — the evaluation runner and metric modules still import vector-only `search`
-- **Not yet capped to `top_k` after fusion** — can return up to `2 * top_k` unique chunks
+- **Not yet capped to `top_k` after fusion** — can return up to `2 * top_k` unique chunks (reranking then trims to `top_k`)
+
+### 14.5 Reranking implementation notes (V4)
+
+After hybrid retrieval, a cross-encoder reranker re-scores the candidate chunks before context construction:
+
+```text
+Query + Hybrid candidates → Cross-Encoder (query, chunk) pairs
+                          → relevance scores → sort → Top-K
+```
+
+- **Model** — `cross-encoder/ms-marco-MiniLM-L-6-v2`, loaded through `sentence_transformers.CrossEncoder`.
+- **Why a cross-encoder** — unlike the bi-encoder embedding model, it sees the query and chunk *together*, so it can judge fine-grained relevance rather than only semantic proximity.
+- **Input/output** — takes the query plus the `(chunk, rrf_score)` pairs from hybrid search; returns `(content, source, chunk_index, rerank_score)` tuples sorted by score and trimmed to `top_k`.
+- **Pipeline** — `hybrid_search → rerank → build_context → LLM`. The reranked order is what the LLM sees, and it defines the `[Source N]` citation numbers.
+- **Candidate set** — hybrid retrieval supplies up to `2 * top_k` unique chunks; reranking narrows them to the final `top_k`.
+- **Cost** — reranking is more expensive than retrieval, so it runs only on the small fused candidate set, never on the whole database.
+
+Status:
+
+- **Implemented:** `app/retrieval/reranker.py`
+- **Manual smoke script:** `test_reranker.py` (prints the RRF ranking, then the reranked results and scores)
+- **Integrated:** `app/rag.py` now runs hybrid search followed by reranking
+- **Not yet evaluated:** the evaluation runner still compares vector-only retrieval
 
 ---
 
@@ -2639,7 +2662,8 @@ relevant_document
 
 ### 16.2 Completed since the roadmap was written
 
-- **Hybrid retrieval (V3)** — Postgres keyword search + pgvector vector search, fused with Reciprocal Rank Fusion. Implemented in `app/retrieval/`; integration into the end-to-end pipeline and the evaluation runner is still pending.
+- **Hybrid retrieval (V3)** — Postgres keyword search + pgvector vector search, fused with Reciprocal Rank Fusion. Implemented in `app/retrieval/` and wired into `app/rag.py`.
+- **Reranking (V4)** — cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) re-scores the hybrid candidates before context construction; integrated into the end-to-end pipeline. Evaluation of the reranked pipeline is still pending.
 
 ### 16.3 Still ahead from the original roadmap
 
@@ -2650,7 +2674,7 @@ relevant_document
 
 ### 16.4 Open question carried forward
 
-> **How do we know your RAG system is good?** — The evaluation framework now exists to answer this. The remaining question is **which retrieval strategy scores best**, which requires running the same metrics against vector, keyword, and hybrid retrieval.
+> **How do we know your RAG system is good?** — The evaluation framework now exists to answer this. The remaining question is **which retrieval strategy scores best**, which requires running the same metrics against vector, keyword, hybrid, and reranked retrieval.
 
 ---
 
@@ -2894,6 +2918,13 @@ LLM              →  GENERATE
 3. What is the role of `k = 60` in `1 / (k + rank)`?
 4. Why does the keyword branch need a GIN index, and what happens without one?
 5. Why is "implemented" not the same as "integrated" in a RAG pipeline?
+
+### After implementing reranking
+
+1. How does a cross-encoder differ from the bi-encoder embedding model?
+2. Why is the reranker applied to the hybrid candidate set instead of the whole database?
+3. What does reranking change about the `[Source N]` citations the LLM sees?
+4. If hybrid search already produces an RRF ranking, why reorder it again?
 
 ---
 

@@ -1,6 +1,7 @@
 import re
 
-from app.retrieval.search import search
+from app.retrieval.hybrid_search import hybrid_search
+from app.retrieval.reranker import rerank
 from app.generation.context_builder import build_context
 from app.generation.generator import generate_answer
 
@@ -53,11 +54,18 @@ def ask(
 
     print(query)
 
-    # Retrieve relevant chunks from the vector database
-    results = search(
+    # Retrieve candidate chunks with hybrid search (vector + keyword, fused with RRF)
+    hybrid_results = hybrid_search(
         query=query,
         top_k=top_k,
         similarity_threshold=similarity_threshold,
+    )
+
+    # Re-rank the candidates with a cross-encoder before building context
+    results = rerank(
+        query=query,
+        results=hybrid_results,
+        top_k=top_k,
     )
 
     print("\n")
@@ -71,11 +79,11 @@ def ask(
             content,
             source,
             chunk_index,
-            similarity,
+            score,
         ) in enumerate(results, start=1):
 
             print(f"\nChunk {index}")
-            print(f"Similarity: {similarity}")
+            print(f"Rerank Score: {score:.4f}")
             print(f"Source: {source}")
             print(f"Chunk Index: {chunk_index}")
             print(f"Content:\n{content}")
