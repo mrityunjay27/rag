@@ -4,6 +4,7 @@ import uuid
 from app.db.database import get_connection
 from app.ingestion.loader import load_document
 from app.ingestion.chunker import create_parent_child_chunks
+from app.ingestion.contextualizer import contextualize_chunk
 from app.embeddings.embedder import generate_embedding
 
 
@@ -12,10 +13,13 @@ def store_document(
     tenant_id: str | None = None,
     document_type: str | None = None,
 ):
-    """Load, chunk, embed, and insert a document into document_chunks.
+    """Load, chunk, contextualize, embed, and insert a document.
 
     Builds parent sections and child chunks. Parents are stored first without
-    an embedding; each child stores its parent's id and its own embedding.
+    an embedding. For each child, Groq writes a short context from the parent
+    section, that context is prepended to the original child, and the embedding
+    is generated from the combined text. Child rows keep the original `content`
+    for generation and the combined text in `contextualized_content`.
     `file_path` is stored as `source`; `tenant_id` and `document_type` are
     written alongside every row. Commits on success and rolls back on error.
     """
@@ -46,11 +50,12 @@ def store_document(
                     chunk_index,
                     chunk_type,
                     content,
+                    contextualized_content,
                     embedding,
                     tenant_id,
                     document_type
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     parent_id,
@@ -61,6 +66,7 @@ def store_document(
                     "parent",
                     item["parent"],
                     None,
+                    None,
                     tenant_id,
                     document_type,
                 ),
@@ -68,9 +74,20 @@ def store_document(
 
             parent_count += 1
 
+            parent_content = item["parent"]
+
             for child_index, child in enumerate(item["children"]):
 
-                embedding = generate_embedding(child)
+                description = contextualize_chunk(
+                    parent_content=parent_content,
+                    child_content=child,
+                )
+
+                contextualized_content = (
+                    description + "\n\n" + child
+                )
+
+                embedding = generate_embedding(contextualized_content)
 
                 cursor.execute(
                     """
@@ -82,11 +99,12 @@ def store_document(
                         chunk_index,
                         chunk_type,
                         content,
+                        contextualized_content,
                         embedding,
                         tenant_id,
                         document_type
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         str(uuid.uuid4()),
@@ -96,6 +114,7 @@ def store_document(
                         child_index,
                         "child",
                         child,
+                        contextualized_content,
                         embedding,
                         tenant_id,
                         document_type,

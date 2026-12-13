@@ -31,8 +31,8 @@ Organized into three packages by concern. Tests live next to the code they cover
 
 **`search/`** — retrieve and filter **child** chunks
 - **`filters.py`**: `build_metadata_filters(source, tenant_id, document_type)` returns parameterized `WHERE` conditions shared by both search branches
-- **`vector_search.py`**: pgvector cosine similarity search over children (`chunk_type = 'child'`); supports metadata filters, similarity threshold, top_k; returns `(id, content, source, chunk_index, parent_id, similarity)`
-- **`keyword_search.py`**: Postgres full-text search over children (`chunk_type = 'child'`), ranked with `ts_rank_cd`, backed by the GIN index; applies the same metadata filters; returns `(id, content, source, chunk_index, parent_id, score)`
+- **`vector_search.py`**: pgvector cosine similarity search over children (`chunk_type = 'child'`); the query embedding is compared against child embeddings generated from **contextualized** child text, while the original `content` is returned; supports metadata filters, similarity threshold, top_k; returns `(id, content, source, chunk_index, parent_id, similarity)`
+- **`keyword_search.py`**: Postgres full-text search over children (`chunk_type = 'child'`) using `COALESCE(contextualized_content, '') || ' ' || content` in both the match and `ts_rank_cd`, backed by a GIN index over the same expression; applies the same metadata filters and returns the original `content`; returns `(id, content, source, chunk_index, parent_id, score)`
 - **`hybrid_search.py`**: fuses vector + keyword with RRF (`k = 60`), deduplicating by **child id**; `reciprocal_rank_fusion_many()` generalizes this to N ranked lists (used by multi-query/step-back); returns `(chunk, rrf_score)` pairs
 
 **`rerank/`** — reorder child candidates
@@ -48,7 +48,7 @@ Query Rewrite → Metadata Filter (children) → Hybrid Search (vector + keyword
 → Reranking (children) → Parent Fetch → Context Builder (parents) → LLM
 ```
 
-> **Status:** Query rewriting, metadata filtering, hybrid search, reranking, and parent-child expansion are integrated into `app/rag.py`. The rewritten query is used for child retrieval and reranking; the original query is used for generation. The LLM receives deduplicated parent sections, and citations resolve to parent file + parent chunk index. Multi-query retrieval and step-back prompting are implemented and smoke-tested but **not active** — their integration is commented out in `rag.py`. The evaluation runner still uses vector-only `vector_search` over child chunks, so the full parent-child pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
+> **Status:** Query rewriting, metadata filtering, contextualized hybrid search, reranking, and parent-child expansion are integrated into `app/rag.py`. The rewritten query is used for child retrieval and reranking; the original query is used for generation. Child embeddings and keyword matching now use contextualized child text, while the LLM receives deduplicated original parent sections and citations resolve to parent file + parent chunk index. Multi-query retrieval and step-back prompting are implemented and smoke-tested but **not active** — their integration is commented out in `rag.py`. The evaluation runner still uses vector-only `vector_search` over child chunks, so the full parent-child pipeline is not yet measured. Hybrid fusion is also not capped to `top_k` before reranking (it can return up to `2 * top_k` candidates).
 
 ### 1.1 Metadata Filtering
 
@@ -105,6 +105,68 @@ Parent rows should show `embeddings = 0`; each child row has one embedding. Exac
 
 </details>
 
+### 1.3 Contextual Retrieval
+
+Each child keeps its original text, but retrieval runs against an LLM-written context prepended to that text. The original parent section is still what reaches the answer-generation LLM.
+
+```text
+Ingestion:  Document → Parent sections + Child chunks
+                         └→ for each child:
+                              parent + child → Groq context description
+                              description + original child → contextualized_content
+                              contextualized_content → embedding
+                              store original content + contextualized_content + embedding
+
+Query:      query embedding → hybrid search (contextualized children)
+            → RRF → rerank → fetch original parents → context → LLM
+```
+
+- **Schema** (`pgvecor_setup.sql`): `contextualized_content TEXT` on `document_chunks`. Parent rows keep it `NULL`; children store the combined context plus original text. A GIN index covers `to_tsvector('english', COALESCE(contextualized_content, '') || ' ' || content)`.
+- **Contextualizer** (`app/ingestion/contextualizer.py`): `contextualize_chunk(parent_content, child_content)` asks Groq (`openai/gpt-oss-120b`, `temperature=0`) for 1–3 sentences that make the child understandable on its own. The prompt restricts the model to facts from the parent section and forbids rewriting the child. An empty response raises `ValueError`, so ingestion fails loudly instead of embedding incomplete context.
+- **Ingestion** (`app/ingestion/store.py`): for each child it generates the description from the parent, builds `contextualized_content = description + "\n\n" + child`, embeds that combined text, and inserts `content` (original), `contextualized_content`, and `embedding`. Parents are inserted first with both `contextualized_content` and `embedding` as `NULL`.
+- **Vector search** (`app/retrieval/search/vector_search.py`): unchanged query path. The query embedding is compared against child embeddings that now represent contextualized text, but the returned `content` is still the original child.
+- **Keyword search** (`app/retrieval/search/keyword_search.py`): matches and ranks against the combined original + contextualized expression, so context-only terms become searchable. It still returns the original `content`.
+- **Generation**: reranking, parent fetch, context building, and citations are unchanged. Contextualized child text is **never** sent to the answer-generation LLM; only fetched parent sections are.
+- **Trade-off**: retrieval quality improves, but ingestion performs one Groq call per child chunk. Re-ingestion cost should be controlled with caching or document versioning as the corpus grows.
+
+<details>
+<summary>Before vs after on the current evaluation queries</summary>
+
+Baseline embeddings were generated from original child text only. After re-ingesting with contextualized embeddings and contextualized keyword matching, the evaluation runner's vector-only retrieval improved:
+
+| Metric | Before | After |
+|---|---|---|
+| Recall@1 | 66.67% | 100.00% |
+| Precision@1 | 66.67% | 100.00% |
+| MRR@1 | 0.67 | 1.00 |
+| Recall@2 | 100.00% | 100.00% |
+| Precision@2 | 50.00% | 50.00% |
+| MRR@2 | 0.83 | 1.00 |
+
+The evaluation runner still measures vector-only child retrieval. The gain shown here comes from contextualized child embeddings; hybrid search, reranking, and parent expansion are not part of this comparison yet.
+
+</details>
+
+<details>
+<summary>Re-ingest after the contextual retrieval change</summary>
+
+```bash
+docker exec -it rag-postgres psql -U rag_user -d rag_db -c "TRUNCATE TABLE document_chunks CASCADE;"
+
+python store_document.py --file data/documents/authentication.md \
+  --tenant_id 11111111-1111-1111-1111-111111111111 \
+  --document_type authentication
+
+docker exec -it rag-postgres psql -U rag_user -d rag_db -c \
+  "SELECT chunk_type, count(*) AS rows, count(embedding) AS embeddings,
+          count(contextualized_content) AS contextualized
+   FROM document_chunks GROUP BY chunk_type ORDER BY chunk_type;"
+```
+
+Expected: parents have `embeddings = 0` and `contextualized = 0`; every child has one embedding and one `contextualized_content`. Ingestion now makes one Groq call per child chunk.
+
+</details>
+
 ### 2. Embeddings Layer (`app/embeddings/`)
 - **`embedder.py`**: Generates embeddings using SentenceTransformer
   - Model: `all-MiniLM-L6-v2` (lightweight, efficient)
@@ -112,12 +174,13 @@ Parent rows should show `embeddings = 0`; each child row has one embedding. Exac
 ### 3. Database Layer (`app/db/`)
 - **`database.py`**: PostgreSQL connection with pgvector extension
 - **`pgvecor_setup.sql`**: Database schema definition
-- **`document_chunks` table**: Stores parent and child chunks. Children carry embeddings; parents carry no embedding and are linked through `parent_id` (`chunk_type` = `parent` / `child`). Metadata: `source`, `chunk_index`, `tenant_id`, `document_type`, `created_at`
+- **`document_chunks` table**: Stores parent and child chunks. Children carry embeddings generated from `contextualized_content`; parents carry no embedding and are linked through `parent_id` (`chunk_type` = `parent` / `child`). Each child also stores its original `content` for generation. Metadata: `source`, `chunk_index`, `tenant_id`, `document_type`, `created_at`
 
 ### 4. Data Ingestion (`app/ingestion/`)
 - **`chunker.py`**: Chunking logic, including `create_parent_child_chunks()` for parent sections + embedded child chunks
+- **`contextualizer.py`**: Calls Groq to write 1–3 sentences of context for each child using its parent section; raises if the response is empty
 - **`loader.py`**: Document loading utilities
-- **`store.py`**: Loads, builds parent/child chunks, embeds only children, and stores both with metadata (`tenant_id`, `document_type`); also exposes an argparse `main()`
+- **`store.py`**: Loads, builds parent/child chunks, contextualizes each child, embeds the combined context + original child, and stores original `content`, `contextualized_content`, and metadata (`tenant_id`, `document_type`); also exposes an argparse `main()`
 - **`embed_chunks.py`**: Debug script that prints chunk embeddings
 - **`store_document.py`** (repo root): Thin CLI wrapper around `app.ingestion.store.main`
 
@@ -345,7 +408,7 @@ python store_document.py --file data/documents/authentication.md \
   --tenant_id 11111111-1111-1111-1111-111111111111 \
   --document_type authentication
 ```
-Both `--tenant-id`/`--tenant_id` and `--document-type`/`--document_type` are accepted. `tenant_id` is free text; `document_type` is capped at 50 characters. Ingestion now writes parent sections first (no embedding) and then their embedded children, all sharing one `document_id`.
+Both `--tenant-id`/`--tenant_id` and `--document-type`/`--document_type` are accepted. `tenant_id` is free text; `document_type` is capped at 50 characters. Ingestion writes parent sections first (no embedding, no contextualized content), then for each child calls Groq for a context description and embeds `description + original child`. All rows from one document share a `document_id`. Expect one Groq call per child chunk.
 
 ## Key Learnings
 
@@ -362,3 +425,5 @@ Both `--tenant-id`/`--tenant_id` and `--document-type`/`--document_type` are acc
 5. **Trade-offs**: Higher K improves Recall but typically reduces Precision; balance based on context window limits and noise tolerance.
 
 6. **Grounding is Key**: Faithfulness ensures answers don't hallucinate beyond retrieved context.
+
+7. **Contextual Retrieval**: Prepending an LLM-written context to each child improves retrieval without changing the content sent to the answer LLM. On the current 3-query evaluation set, contextualized embeddings raised Recall@1 from 66.67% to 100% and MRR@1 from 0.67 to 1.00. The cost is one Groq call per child during ingestion, so caching and document versioning matter as the corpus grows.

@@ -12,10 +12,13 @@ def keyword_search(
 ):
     """Postgres full-text keyword search over child chunks.
 
-    Matches `to_tsvector('english', content)` against
-    `websearch_to_tsquery('english', query)`, ranks with `ts_rank_cd`, and
-    applies the same metadata filters as vector_search. Only child chunks are
-    searched because parents are fetched later by id.
+    Matches `websearch_to_tsquery('english', query)` against the combined
+    original and contextualized text
+    (`COALESCE(contextualized_content, '') || ' ' || content`), ranks with
+    `ts_rank_cd` over the same expression, and applies the same metadata
+    filters as vector_search. Only child chunks are searched because parents
+    are fetched later by id. Returns the original `content`, never the
+    contextualized text.
 
     Returns tuples: (id, content, source, chunk_index, parent_id, score).
     """
@@ -33,7 +36,10 @@ def keyword_search(
 
     conditions.insert(
         1,
-        "to_tsvector('english', content) @@ websearch_to_tsquery('english', %s)",
+        "to_tsvector("
+        "'english', "
+        "COALESCE(contextualized_content, '') || ' ' || content"
+        ") @@ websearch_to_tsquery('english', %s)",
     )
 
     where_clause = " AND ".join(conditions)
@@ -47,7 +53,10 @@ def keyword_search(
             chunk_index,
             parent_id,
             ts_rank_cd(
-                to_tsvector('english', content),
+                to_tsvector(
+                    'english',
+                    COALESCE(contextualized_content, '') || ' ' || content
+                ),
                 websearch_to_tsquery('english', %s)
             ) AS score
         FROM document_chunks

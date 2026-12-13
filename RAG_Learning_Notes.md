@@ -29,7 +29,8 @@ Personal study notes covering everything learned about **Retrieval-Augmented Gen
 18. [Common Misconceptions — Correct Answers](#18-common-misconceptions--correct-answers)
 19. [Lesson 14 — Query Transformation](#19-lesson-14--query-transformation)
 20. [Lesson 15 — Parent-Child Retrieval](#20-lesson-15--parent-child-retrieval)
-21. [Self-Check Question Bank](#21-self-check-question-bank)
+21. [Lesson 16 — Contextual Retrieval](#21-lesson-16--contextual-retrieval)
+22. [Self-Check Question Bank](#22-self-check-question-bank)
 
 ---
 
@@ -2696,17 +2697,18 @@ relevant_document
 - **Multi-query retrieval (V7)** — `app/retrieval/query_transformer/multi_query_retrieval.py` generates 3 variations, runs hybrid search per variation, fuses with multi-list RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
 - **Step-back prompting (V8)** — `app/retrieval/query_transformer/step_back_prompting.py` generates a broader question, retrieves with both queries, fuses with RRF, then reranks. Implemented and smoke-tested; integration is commented out in `rag.py`.
 - **Parent-child retrieval (V9)** — documents are stored as unembedded parent sections plus embedded child chunks; hybrid search and reranking run on children, then `fetch_parent_chunks()` expands the winning children into their parent sections for context. Active in `app/rag.py`; citations resolve to parent file + parent chunk index.
+- **Contextual retrieval (V10)** — each child gets a Groq-written 1–3 sentence context derived from its parent; the embedding and keyword index use `contextualized_content`, while generation still receives the original parent content. Active in ingestion and retrieval; on the current evaluation set, Recall@1 rose from 66.67% to 100% and MRR@1 from 0.67 to 1.00.
 
 ### 16.3 Still ahead from the original roadmap
 
-- **Advanced RAG:** HyDE (Hypothetical Document Embeddings), contextual retrieval, Graph RAG (moving from `chunks → vectors` toward `entities → relationships → graph`)
+- **Advanced RAG:** HyDE (Hypothetical Document Embeddings), Graph RAG (moving from `chunks → vectors` toward `entities → relationships → graph`)
 - **Production RAG:** caching, async ingestion, Kafka-driven ingestion, background workers, rate limiting, auth, full multi-tenancy (authenticated tenant identity + row-level security), observability, cost tracking, streaming, retries, dead-letter queues, document versioning
 - **Project phases:** FastAPI service, conversation history, citations
 - **Frameworks (deliberately last):** LangChain, LlamaIndex, LangGraph, agents, tools, structured output, function/tool calling
 
 ### 16.4 Open question carried forward
 
-> **How do we know your RAG system is good?** — The evaluation framework now exists to answer this. The remaining question is **which retrieval strategy scores best**, which requires running the same metrics against vector, keyword, hybrid, and reranked retrieval.
+> **How do we know your RAG system is good?** — The evaluation framework now exists to answer this. Contextual retrieval improved the vector-only comparison; the remaining question is **which full retrieval strategy scores best**, which requires running the same metrics against vector, keyword, hybrid, and reranked retrieval, with and without contextualization.
 
 ---
 
@@ -2722,11 +2724,18 @@ relevant_document
                  Parent + child chunking
                    │                 │
               Parents            Children
-           (no embedding)       (embedded)
+           (no embedding)           │
+                   │                 ↓
+                   │       Groq context per child
+                   │                 ↓
+                   │       description + child
+                   │                 ↓
+                   │      contextualized embedding
                    │                 │
                    └────────┬────────┘
                             ↓
                     Vector database
+         (content + contextualized_content)
               (parents linked via parent_id)
                             │
                   ──────────┼──────────
@@ -2740,7 +2749,8 @@ relevant_document
              ↓                             ↓
       Query embedding                 Query terms
              ↓                             ↓
-    Vector search (children)        BM25 (children)
+ Vector search (contextualized   Keyword search (content +
+   child embeddings)               contextualized_content)
              └──────────────┬──────────────┘
                             ↓
                       Result fusion
@@ -3126,7 +3136,178 @@ Parent-child retrieval is not automatically better for every query. It helps whe
 
 ---
 
-## 21. Self-Check Question Bank
+## 21. Lesson 16 — Contextual Retrieval
+
+### 21.1 The problem it solves
+
+A child chunk can be semantically strong yet contextually ambiguous. The classic example:
+
+```text
+They should be stored securely.
+```
+
+Embedded alone, the model has no idea what "they" refers to. Parent-child retrieval improves what the LLM receives, but retrieval still embeds the isolated child. Contextual retrieval fixes the **search side** without changing the **generation payload**.
+
+```text
+Retrieval text  = LLM-written context + original child
+Generation text = original parent section
+```
+
+### 21.2 The mental model
+
+Separate the text used to **find** a chunk from the text used to **answer** a question.
+
+```text
+Document
+  └── Parent section (unchanged, sent to LLM)
+        └── Child chunk
+              ├── contextual description (LLM, from parent)
+              ├── contextualized_content = description + child
+              └── embedding of contextualized_content
+```
+
+The original child is never replaced. It is kept for transparency, re-embedding, debugging, and any future retrieval strategy. The contextualized version exists to improve matching; the parent still exists to provide context.
+
+### 21.3 Architecture
+
+```text
+INGESTION
+  Document → Parent sections (~500 words, no embedding)
+                  └→ Child chunks (~100 words)
+                        └→ for each child:
+                             parent + child → Groq context (1-3 sentences)
+                             description + child → contextualized_content
+                             contextualized_content → embedding
+                             store content + contextualized_content + embedding
+
+QUERY
+  User query → query embedding
+             → vector search over contextualized child embeddings
+             + keyword search over content + contextualized_content
+             → RRF (by child id) → rerank (children)
+             → fetch original parents → context → Groq → answer
+```
+
+The query embedding stays the original query. Only the stored child embedding changes, so the vector search SQL does not need a new branch.
+
+### 21.4 Schema
+
+```sql
+ALTER TABLE document_chunks
+ADD COLUMN contextualized_content TEXT;
+```
+
+- Parent rows: `content` set, `contextualized_content = NULL`, `embedding = NULL`.
+- Child rows: `content` = original child, `contextualized_content` = description + original child, `embedding` = vector of `contextualized_content`.
+- The GIN index now covers the combined expression:
+
+```sql
+CREATE INDEX document_chunks_contextualized_fts_idx
+ON document_chunks
+USING GIN (
+    to_tsvector(
+        'english',
+        COALESCE(contextualized_content, '') || ' ' || content
+    )
+);
+```
+
+Existing rows must be re-ingested because their embeddings were generated from original child text.
+
+### 21.5 The contextualizer
+
+`app/ingestion/contextualizer.py` exposes:
+
+```python
+contextualize_chunk(parent_content: str, child_content: str) -> str
+```
+
+- Calls Groq (`openai/gpt-oss-120b`, `temperature=0`).
+- Prompt rules: use only parent facts, resolve "it"/"they"/"this" when the parent makes it clear, keep it concise, do not rewrite the child.
+- Returns 1–3 sentences.
+- Raises `ValueError` when the model returns empty content, so ingestion fails loudly instead of embedding incomplete context.
+
+Using the parent as the only source of context avoids sending the whole document to the LLM for every child.
+
+### 21.6 Ingestion changes
+
+`store_document()` now does this per child:
+
+```text
+description = contextualize_chunk(parent_content, child)
+contextualized_content = description + "\n\n" + child
+embedding = generate_embedding(contextualized_content)
+```
+
+The child INSERT writes:
+
+```sql
+content                 = original child
+contextualized_content  = description + original child
+embedding               = embedding of contextualized_content
+```
+
+Parent insertion is unchanged except that `contextualized_content` is explicitly `NULL`. Everything from one document still shares one `document_id`, and children still point at their parent with `parent_id`.
+
+Cost: one Groq call per child chunk. For larger corpora, cache descriptions or track document versions so re-ingestion does not repeat unchanged work.
+
+### 21.7 Retrieval changes
+
+- **Vector search** — unchanged SQL. The query embedding is compared against child embeddings that now represent contextualized text. The returned tuple still contains the original `content`.
+- **Keyword search** — matches and ranks against `COALESCE(contextualized_content, '') || ' ' || content`, so words present only in the generated context become searchable. It still selects and returns the original `content`.
+- **RRF, reranking, parent fetch, context building, citations** — unchanged.
+- **Tuple contract** — unchanged:
+
+```text
+(id, content, source, chunk_index, parent_id, score)
+```
+
+Parent fetch still switches to `(id, source, chunk_index, content)`.
+
+### 21.8 Before vs after
+
+The existing three evaluation queries were run before and after re-ingestion. The evaluation runner uses vector-only child retrieval, so this isolates the effect of contextualized embeddings:
+
+| Metric | Before | After |
+|---|---|---|
+| Recall@1 | 66.67% | 100.00% |
+| Precision@1 | 66.67% | 100.00% |
+| MRR@1 | 0.67 | 1.00 |
+| Recall@2 | 100.00% | 100.00% |
+| Precision@2 | 50.00% | 50.00% |
+| MRR@2 | 0.83 | 1.00 |
+
+The gain comes from the contextualized embeddings; keyword search, hybrid fusion, reranking, and parent expansion are still not part of the evaluation comparison.
+
+### 21.9 Trade-offs
+
+| Dimension | Normal RAG | Contextual Retrieval |
+|---|---|---|
+| Retrieval precision | Baseline | Better for ambiguous children |
+| Ingestion cost | Embeddings only | One LLM call per child |
+| Ingestion latency | Lower | Higher |
+| Storage | One text field | Original + contextualized text |
+| Generation payload | Child/parent | Unchanged (original parent) |
+| Re-ingestion | Required after chunk changes | Also required after context model changes |
+| Risk | Ambiguous children retrieve poorly | Context may add noise if unconstrained |
+
+Contextual retrieval is most valuable when child chunks are short, reference-heavy, or lack section headings. It is less useful when chunks are already self-contained and expensive to contextualize at scale.
+
+### 21.10 Implementation notes
+
+- **Contextualizer** — `app/ingestion/contextualizer.py` (`contextualize_chunk`).
+- **Ingestion** — `app/ingestion/store.py` (contextualize, combine, embed combined text, store both).
+- **Schema** — `pgvecor_setup.sql` (`contextualized_content`, combined GIN index).
+- **Vector search** — `app/retrieval/search/vector_search.py` (unchanged query path).
+- **Keyword search** — `app/retrieval/search/keyword_search.py` (combined match + rank expression).
+- **Active pipeline** — `app/rag.py`; contextualized text is never passed to generation.
+- **Status** — active; documents re-ingested; parents have `NULL` contextualized content and no embedding.
+
+> **Key rule:** choose the text per stage. Contextualized child text is for search; original parent text is for answering. Mixing them up either hurts retrieval or sends unnecessary generated text to the LLM.
+
+---
+
+## 22. Self-Check Question Bank
 
 ### After Lesson 1 (LLM fundamentals)
 
@@ -3269,6 +3450,19 @@ Parent-child retrieval is not automatically better for every query. It helps whe
 6. How does the citation resolver change when the LLM receives parent content?
 7. When would parent-child retrieval cost more than it is worth?
 8. Why re-apply tenant/source filters when fetching parents if children were already filtered?
+
+### After Lesson 16 (Contextual Retrieval)
+
+1. Why can a child chunk embed poorly even when its parent section makes the meaning obvious?
+2. Which text is embedded, which text is keyword-searched, and which text is sent to the answer LLM?
+3. Why keep the original child `content` if the embedding uses `contextualized_content`?
+4. Why does the contextualizer use the parent section instead of the whole document?
+5. Why does an empty contextualizer response raise an error instead of falling back to the original child?
+6. Why must existing documents be re-ingested after adding contextual retrieval?
+7. What does the combined keyword expression `COALESCE(contextualized_content, '') || ' ' || content` enable that searching `content` alone does not?
+8. What is the main cost of contextual retrieval, and how would you control it for a large corpus?
+9. Did the tuple contract change? Why is that useful?
+10. On the current evaluation set, which metric improved the most, and what does that suggest about the baseline failure mode?
 
 ---
 

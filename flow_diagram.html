@@ -1,0 +1,1396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RAG Project Flow — Contextual + Parent-Child Retrieval</title>
+<style>
+  :root {
+    --ink: #070a14;
+    --ink-2: #0b1020;
+    --card: #111a2e;
+    --card-2: #0d1526;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --text: #e8ecf6;
+    --muted: #97a2b8;
+    --muted-2: #75809a;
+    --ing: #2dd4bf;
+    --query: #818cf8;
+    --extra: #fbbf24;
+    --radius: 16px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--ink);
+    color: var(--text);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  .bg {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(1100px 620px at 12% -12%, rgba(45, 212, 191, 0.16), transparent 62%),
+      radial-gradient(950px 560px at 100% 0%, rgba(129, 140, 248, 0.18), transparent 58%),
+      radial-gradient(760px 720px at 50% 120%, rgba(251, 191, 36, 0.08), transparent 60%);
+  }
+
+  .bg::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 46px 46px;
+    mask-image: radial-gradient(ellipse at 50% 30%, #000 20%, transparent 75%);
+    -webkit-mask-image: radial-gradient(ellipse at 50% 30%, #000 20%, transparent 75%);
+    animation: drift 26s linear infinite;
+  }
+
+  @keyframes drift {
+    from { background-position: 0 0, 0 0; }
+    to { background-position: 46px 46px, 46px 46px; }
+  }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    max-width: 1420px;
+    margin: 0 auto;
+    padding: 26px 24px 60px;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    flex-wrap: wrap;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .brand { display: flex; align-items: center; gap: 14px; }
+
+  .logo {
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    display: grid;
+    place-items: center;
+    background:
+      radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.26), transparent 45%),
+      linear-gradient(135deg, #1f2a4a, #0c1324);
+    border: 1px solid rgba(129, 140, 248, 0.4);
+    box-shadow: 0 0 26px rgba(129, 140, 248, 0.25);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .logo::before, .logo::after {
+    content: "";
+    position: absolute;
+    border-radius: 50%;
+  }
+
+  .logo::before {
+    width: 10px;
+    height: 10px;
+    background: var(--query);
+    box-shadow: 0 0 12px var(--query);
+    top: 10px;
+    left: 10px;
+  }
+
+  .logo::after {
+    width: 10px;
+    height: 10px;
+    background: var(--ing);
+    box-shadow: 0 0 12px var(--ing);
+    bottom: 10px;
+    right: 10px;
+  }
+
+  .brand h1 {
+    margin: 0;
+    font-size: 20px;
+    letter-spacing: -0.3px;
+  }
+
+  .brand p {
+    margin: 3px 0 0;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  button { font-family: inherit; }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text);
+    padding: 9px 15px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.15s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.28);
+    transform: translateY(-1px);
+  }
+
+  .btn:focus-visible { outline: 2px solid var(--query); outline-offset: 2px; }
+
+  .btn.primary {
+    background: linear-gradient(135deg, rgba(129, 140, 248, 0.28), rgba(45, 212, 191, 0.18));
+    border-color: rgba(129, 140, 248, 0.5);
+    box-shadow: 0 8px 26px rgba(129, 140, 248, 0.18);
+  }
+
+  .btn.primary.playing {
+    background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(129, 140, 248, 0.18));
+    border-color: rgba(251, 191, 36, 0.55);
+    box-shadow: 0 8px 26px rgba(251, 191, 36, 0.16);
+  }
+
+  .motion {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 12.5px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .motion input { accent-color: var(--query); width: 15px; height: 15px; cursor: pointer; }
+
+  .progress {
+    height: 3px;
+    width: 100%;
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 16px 0 22px;
+  }
+
+  .progress span {
+    display: block;
+    height: 100%;
+    width: 0%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--ing), var(--query), var(--extra));
+    transition: width 0.45s ease;
+  }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 392px;
+    gap: 22px;
+    align-items: start;
+  }
+
+  .content { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+
+  .lanes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px;
+    align-items: start;
+  }
+
+  .lane {
+    --accent: var(--ing);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 18px;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
+    position: relative;
+    overflow: hidden;
+  }
+
+  .lane::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0.75;
+  }
+
+  .lane.query { --accent: var(--query); }
+
+  .lane-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+
+  .lane-tag {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    border-radius: 9px;
+    padding: 6px 9px;
+    margin-top: 1px;
+  }
+
+  .lane-head h2 { margin: 0; font-size: 16px; letter-spacing: -0.2px; }
+
+  .lane-head p { margin: 3px 0 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+  .flow { display: flex; flex-direction: column; }
+
+  .node {
+    --accent: var(--ing);
+    position: relative;
+    display: block;
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    appearance: none;
+    cursor: pointer;
+    padding: 14px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, var(--card), var(--card-2));
+    transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    animation: rise 0.5s ease backwards;
+    animation-delay: calc(var(--i, 0) * 80ms + 120ms);
+  }
+
+  .lane.query .node { --accent: var(--query); }
+
+  .node:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38);
+  }
+
+  .node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .node.active {
+    border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
+      0 18px 44px rgba(0, 0, 0, 0.42),
+      0 0 34px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+
+  .node.active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 12px;
+    bottom: 12px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+    box-shadow: 0 0 14px var(--accent);
+  }
+
+  .node-top { display: flex; align-items: center; gap: 10px; }
+
+  .badge {
+    flex: none;
+    width: 27px;
+    height: 27px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    position: relative;
+  }
+
+  .node.active .badge::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: 13px;
+    border: 1px solid var(--accent);
+    opacity: 0;
+    animation: ring 1.6s ease-out infinite;
+  }
+
+  @keyframes ring {
+    0% { opacity: 0.6; transform: scale(0.85); }
+    80% { opacity: 0; transform: scale(1.25); }
+    100% { opacity: 0; transform: scale(1.25); }
+  }
+
+  .node-title { font-size: 14.5px; font-weight: 700; letter-spacing: -0.1px; }
+
+  .node-sub {
+    display: block;
+    margin: 7px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
+
+  .pill {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: #b9c3d6;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 8px;
+    white-space: nowrap;
+  }
+
+  .node-foot {
+    display: block;
+    margin-top: 11px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted-2);
+    overflow-wrap: anywhere;
+  }
+
+  .connector {
+    height: 30px;
+    display: flex;
+    justify-content: center;
+    position: relative;
+  }
+
+  .connector::before {
+    content: "";
+    width: 2px;
+    height: 100%;
+    background: linear-gradient(180deg, transparent, var(--line-strong), transparent);
+    position: relative;
+    z-index: 0;
+  }
+
+  .connector::after {
+    content: "";
+    position: absolute;
+    bottom: 3px;
+    left: 50%;
+    width: 7px;
+    height: 7px;
+    border-right: 2px solid var(--line-strong);
+    border-bottom: 2px solid var(--line-strong);
+    transform: translateX(-50%) rotate(45deg);
+  }
+
+  .packet {
+    position: absolute;
+    top: -3px;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    margin-left: -3px;
+    border-radius: 50%;
+    background: var(--ing);
+    box-shadow: 0 0 12px var(--ing);
+    animation: flowDown 2s linear infinite;
+    animation-delay: var(--delay, 0s);
+  }
+
+  .lane.query .packet { background: var(--query); box-shadow: 0 0 12px var(--query); }
+
+  @keyframes flowDown {
+    0% { top: -3px; opacity: 0; }
+    15% { opacity: 1; }
+    85% { opacity: 1; }
+    100% { top: 100%; opacity: 0; }
+  }
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(9px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  .extras {
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 18px;
+    background: linear-gradient(180deg, rgba(251, 191, 36, 0.05), rgba(255, 255, 255, 0.012));
+    position: relative;
+    overflow: hidden;
+  }
+
+  .extras::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--extra), transparent);
+    opacity: 0.7;
+  }
+
+  .extras-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .extras-head h2 { margin: 0; font-size: 16px; }
+  .extras-head p { margin: 0; font-size: 12px; color: var(--muted); }
+
+  .extra-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .extra {
+    --accent: var(--extra);
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    appearance: none;
+    cursor: pointer;
+    padding: 13px;
+    border-radius: 13px;
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, var(--card), var(--card-2));
+    transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .extra:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.36);
+  }
+
+  .extra:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .extra.active {
+    border-color: color-mix(in srgb, var(--accent) 68%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent),
+      0 16px 36px rgba(0, 0, 0, 0.4);
+  }
+
+  .extra h3 { margin: 0; font-size: 13px; }
+  .extra p { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+  .extra .node-foot { margin-top: 9px; }
+
+  .side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 24px; }
+
+  .panel {
+    --panel-accent: #94a3b8;
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 18px;
+    background:
+      radial-gradient(420px 220px at 100% 0%, color-mix(in srgb, var(--panel-accent) 14%, transparent), transparent 70%),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.015));
+    min-height: 430px;
+    max-height: calc(100vh - 48px);
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+
+  .panel[data-lane="ingestion"] { --panel-accent: var(--ing); }
+  .panel[data-lane="query"] { --panel-accent: var(--query); }
+  .panel[data-lane="optional"] { --panel-accent: var(--extra); }
+  .panel[data-lane="overview"] { --panel-accent: #94a3b8; }
+
+  .kicker {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--panel-accent);
+    margin-bottom: 9px;
+  }
+
+  .panel h2 { margin: 0; font-size: 19px; letter-spacing: -0.25px; }
+
+  .tagline { margin: 7px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+
+  .summary {
+    margin: 14px 0 0;
+    font-size: 13px;
+    line-height: 1.62;
+    color: #ccd4e4;
+  }
+
+  .summary code, .detail-block code, .files code, .fields code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #c7d2fe;
+    background: rgba(129, 140, 248, 0.1);
+    border: 1px solid rgba(129, 140, 248, 0.16);
+    border-radius: 5px;
+    padding: 1px 5px;
+    overflow-wrap: anywhere;
+  }
+
+  .detail-block { margin-top: 16px; }
+
+  .detail-block h3 {
+    margin: 0 0 8px;
+    font-size: 11px;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--muted-2);
+  }
+
+  .detail-block ul { margin: 0; padding-left: 16px; display: grid; gap: 7px; }
+
+  .detail-block li { font-size: 12.5px; line-height: 1.55; color: #c3cbdc; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 0; }
+
+  .chip {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--panel-accent);
+    background: color-mix(in srgb, var(--panel-accent) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--panel-accent) 26%, transparent);
+    border-radius: 999px;
+    padding: 4px 9px;
+  }
+
+  .files { display: grid; gap: 7px; margin-top: 8px; }
+
+  .file {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border: 1px solid var(--line);
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 9px;
+    padding: 7px 10px;
+  }
+
+  .file code {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: #aeb9d1;
+    font-size: 11px;
+  }
+
+  .file span {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--panel-accent);
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  pre {
+    margin: 10px 0 0;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: #081022;
+    overflow: auto;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: #a9b6d4;
+  }
+
+  pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 16px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
+  }
+
+  .card h3 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted-2);
+  }
+
+  .fields { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+
+  .fields li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+    padding-bottom: 6px;
+  }
+
+  .fields li:last-child { border-bottom: 0; padding-bottom: 0; }
+
+  .fields code { color: #c7d2fe; }
+
+  .fields span { font-size: 10.5px; color: var(--muted-2); text-align: right; }
+
+  .legend { display: grid; gap: 8px; }
+
+  .legend-row { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--muted); }
+
+  .swatch { width: 9px; height: 9px; border-radius: 3px; box-shadow: 0 0 10px currentColor; }
+
+  footer {
+    margin-top: 34px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    color: var(--muted-2);
+    font-size: 11.5px;
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  footer code { font-family: var(--mono); color: #9aa6c2; }
+
+  .no-motion *, .no-motion *::before, .no-motion *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .no-motion .packet { display: none; }
+
+  @media (max-width: 1160px) {
+    main { grid-template-columns: 1fr; }
+    .side { position: static; }
+    .panel { max-height: none; }
+  }
+
+  @media (max-width: 780px) {
+    .lanes { grid-template-columns: 1fr; }
+    .extra-grid { grid-template-columns: 1fr; }
+    .app { padding: 20px 16px 50px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+    .packet { display: none; }
+    html { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+  <div class="bg" aria-hidden="true"></div>
+
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden="true"></div>
+        <div>
+          <h1>RAG Project Flow</h1>
+          <p>Contextual + parent-child retrieval · hybrid search · cross-encoder rerank · Groq generation</p>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="btn primary" id="tourBtn" type="button">Play tour</button>
+        <button class="btn" id="resetBtn" type="button">Reset</button>
+        <label class="motion">
+          <input type="checkbox" id="motionToggle" checked />
+          Motion
+        </label>
+      </div>
+    </header>
+
+    <div class="progress" aria-hidden="true"><span id="progressFill"></span></div>
+
+    <main>
+      <div class="content">
+        <div class="lanes">
+          <section class="lane" aria-labelledby="ingTitle">
+            <div class="lane-head">
+              <span class="lane-tag">01</span>
+              <div>
+                <h2 id="ingTitle">Ingestion</h2>
+                <p>Offline: add context to each child, embed the combined text, and keep parents for generation.</p>
+              </div>
+            </div>
+            <div class="flow">
+              <button class="node" type="button" data-key="ing-load" style="--i:0">
+                <span class="node-top">
+                  <span class="badge">1</span>
+                  <span class="node-title">Load &amp; chunk</span>
+                </span>
+                <span class="node-sub">Raw text becomes parent sections and smaller child chunks.</span>
+                <span class="pills">
+                  <span class="pill">parent ~500w</span>
+                  <span class="pill">child ~100w</span>
+                </span>
+                <span class="node-foot">loader.py · chunker.py</span>
+              </button>
+
+              <div class="connector" style="--delay:-0.3s" aria-hidden="true"><span class="packet"></span></div>
+
+              <button class="node" type="button" data-key="ing-context" style="--i:1">
+                <span class="node-top">
+                  <span class="badge">2</span>
+                  <span class="node-title">Contextualize children</span>
+                </span>
+                <span class="node-sub">Groq writes 1-3 sentences situating each child in its parent section.</span>
+                <span class="pills">
+                  <span class="pill">Groq</span>
+                  <span class="pill">temperature 0</span>
+                  <span class="pill">1 call / child</span>
+                </span>
+                <span class="node-foot">contextualizer.py</span>
+              </button>
+
+              <div class="connector" style="--delay:-0.7s" aria-hidden="true"><span class="packet"></span></div>
+
+              <button class="node" type="button" data-key="ing-embed" style="--i:2">
+                <span class="node-top">
+                  <span class="badge">3</span>
+                  <span class="node-title">Embed contextualized text</span>
+                </span>
+                <span class="node-sub">Only children are embedded, using description + original child.</span>
+                <span class="pills">
+                  <span class="pill">all-MiniLM-L6-v2</span>
+                  <span class="pill">384 dims</span>
+                </span>
+                <span class="node-foot">store.py · embedder.py</span>
+              </button>
+
+              <div class="connector" style="--delay:-1.1s" aria-hidden="true"><span class="packet"></span></div>
+
+              <button class="node" type="button" data-key="ing-store" style="--i:3">
+                <span class="node-top">
+                  <span class="badge">4</span>
+                  <span class="node-title">Store parent + child rows</span>
+                </span>
+                <span class="node-sub">Keep original content, contextualized_content, and the embedding.</span>
+                <span class="pills">
+                  <span class="pill">PostgreSQL</span>
+                  <span class="pill">pgvector</span>
+                  <span class="pill">tenant metadata</span>
+                </span>
+                <span class="node-foot">store.py · database.py</span>
+              </button>
+
+              <div class="connector" style="--delay:-1.5s" aria-hidden="true"><span class="packet"></span></div>
+
+              <button class="node" type="button" data-key="ing-index" style="--i:4">
+                <span class="node-top">
+                  <span class="badge">5</span>
+                  <span class="node-title">Index &amp; permissions</span>
+                </span>
+                <span class="node-sub">Full-text over content + contextualized_content, plus tenant and type indexes.</span>
+                <span class="pills">
+                  <span class="pill">combined GIN</span>
+                  <span class="pill">btree tenant</span>
+                </span>
+                <span class="node-foot">pgvecor_setup.sql · filters.py</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="lane query" aria-labelledby="qTitle">
+            <div class="lane-head">
+              <span class="lane-tag">02</span>
+              <div>
+                <h2 id="qTitle">Query</h2>
+                <p>Online: turn a question into a grounded, cited answer.</p>
+              </div>
+            </div>
+            <div class="flow">
+              <button class="node" type="button" data-key="q-intake" style="--i:0">
+                <span class="node-top">
+                  <span class="badge">1</span>
+                  <span class="node-title">Question intake &amp; rewrite</span>
+                </span>
+                <span class="node-sub">Resolve pronouns and missing context before retrieval.</span>
+                <span class="pills">
+                  <span class="pill">Groq</span>
+                  <span class="pill">temperature 0</span>
+                  <span class="pill">history aware</span>
+                </span>
+                <span class="node-foot">rag.py · query_rewriting.py</span>
+              </button>
+
+              <div class="connector" style="--delay:-0.5s" aria-hidden="true"><span class="packet"></span></div>
+
+              <button class="node" type="button" data-key="q-retrieve" style="--i:1">
+                <span class="node-top">
+                  <span class="badge">2</span>
+                  <span class="node-title">Hybrid child retrieval</span>
+                </span>
+                <span class="node-sub">Contextualized vectors + original/context keyword search, fused with RRF.</span>
+                <span class="pills">
+                  <span class="pill">context vectors</span>
+                  <span class="pill">combined FTS</span>
+                  <span class="pill">RRF k=60</span>
+                </span>
+                <span class="node-foot">vector_search.py · keyword_search.py · hybrid_search.py</span>
+              </button>
+
+              <div class="connector" style="--delay:-1s" aria-hidden="true"><span class="packet"></span></div>
+
+              <button class="node" type="button" data-key="q-refine" style="--i:2">
+                <span class="node-top">
+                  <span class="badge">3</span>
+                  <span class="node-title">Rerank &amp; fetch parents</span>
+                </span>
+                <span class="node-sub">Cross-encoder orders children; their parent sections are fetched and deduped.</span>
+                <span class="pills">
+                  <span class="pill">cross-encoder</span>
+                  <span class="pill">parent fetch</span>
+                  <span class="pill">dedupe</span>
+                </span>
+                <span class="node-foot">reranker.py · parent_retrieval.py</span>
+              </button>
+
+              <div class="connector" style="--delay:-1.4s" aria-hidden="true"><span class="packet"></span></div>
+
+              <button class="node" type="button" data-key="q-generate" style="--i:3">
+                <span class="node-top">
+                  <span class="badge">4</span>
+                  <span class="node-title">Context, answer &amp; citations</span>
+                </span>
+                <span class="node-sub">Parents are formatted, answered over, and mapped back for citation.</span>
+                <span class="pills">
+                  <span class="pill">[Source N]</span>
+                  <span class="pill">Groq</span>
+                  <span class="pill">parent citations</span>
+                </span>
+                <span class="node-foot">context_builder.py · generator.py · rag.py</span>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <section class="extras" aria-labelledby="extraTitle">
+          <div class="extras-head">
+            <h2 id="extraTitle">Optional &amp; Evaluation</h2>
+            <p>Available in the repo, not on the default active path.</p>
+          </div>
+          <div class="extra-grid">
+            <button class="extra" type="button" data-key="opt-multi">
+              <h3>Multi-query retrieval</h3>
+              <p>Generate variations, retrieve per variation, fuse with multi-list RRF, rerank.</p>
+              <span class="node-foot">multi_query_retrieval.py</span>
+            </button>
+            <button class="extra" type="button" data-key="opt-step">
+              <h3>Step-back prompting</h3>
+              <p>Ask a broader question alongside the original, fuse both rankings, rerank.</p>
+              <span class="node-foot">step_back_prompting.py</span>
+            </button>
+            <button class="extra" type="button" data-key="eval">
+              <h3>Evaluation</h3>
+              <p>Recall, precision, MRR, context relevance, faithfulness, answer correctness.</p>
+              <span class="node-foot">app/evaluation/</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <aside class="side">
+        <div class="panel" id="detail" data-lane="overview" aria-live="polite"></div>
+
+        <div class="card">
+          <h3>document_chunks</h3>
+          <ul class="fields">
+            <li><code>id</code><span>UUID · PK</span></li>
+            <li><code>document_id</code><span>UUID · groups a document</span></li>
+            <li><code>parent_id</code><span>UUID · FK to parent row</span></li>
+            <li><code>source</code><span>TEXT · file path</span></li>
+            <li><code>chunk_index</code><span>INTEGER</span></li>
+            <li><code>chunk_type</code><span>parent | child</span></li>
+            <li><code>content</code><span>TEXT · original</span></li>
+            <li><code>contextualized_content</code><span>TEXT · child only</span></li>
+            <li><code>embedding</code><span>VECTOR(384) · child only</span></li>
+            <li><code>tenant_id</code><span>TEXT</span></li>
+            <li><code>document_type</code><span>VARCHAR(50)</span></li>
+            <li><code>created_at</code><span>TIMESTAMP</span></li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Legend</h3>
+          <div class="legend">
+            <div class="legend-row"><span class="swatch" style="background:var(--ing);color:var(--ing)"></span> Ingestion lane</div>
+            <div class="legend-row"><span class="swatch" style="background:var(--query);color:var(--query)"></span> Query lane</div>
+            <div class="legend-row"><span class="swatch" style="background:var(--extra);color:var(--extra)"></span> Optional / evaluation</div>
+            <div class="legend-row"><span class="swatch" style="background:#94a3b8;color:#94a3b8"></span> Select a card for details</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <footer>
+      <span>Click a stage, use <strong>Play tour</strong>, or press <code>Tab</code> + <code>Enter</code> to explore.</span>
+      <span>Reflects the current repo: <code>app/ingestion</code> · <code>app/retrieval</code> · <code>app/generation</code></span>
+    </footer>
+  </div>
+
+  <noscript>
+    <div style="position:relative;z-index:2;max-width:900px;margin:20px auto;padding:16px;border:1px solid #333;border-radius:12px;background:#111;color:#ddd;font-family:system-ui;">
+      This interactive diagram needs JavaScript. The written walkthrough lives in <code>RAG_Learning_Notes.md</code> and <code>PROJECT_EVALUATION_PROGRESS.md</code>.
+    </div>
+  </noscript>
+
+<script>
+  const STAGES = {
+    "ing-load": {
+      lane: "ingestion",
+      kicker: "Ingestion · Step 1",
+      title: "Load & chunk",
+      tagline: "Raw document to parent sections and child chunks.",
+      summary: "The loader reads the markdown, then <code>create_parent_child_chunks()</code> groups paragraphs into parent sections and splits each parent into smaller child chunks. Parents preserve wide context; children become the precise search units.",
+      bullets: [
+        "Parent sections target roughly <strong>500 words</strong> and keep paragraph structure.",
+        "Child chunks target roughly <strong>100 words</strong> and are word-based in this implementation.",
+        "Children are linked to their parent through <code>parent_id</code> during ingestion.",
+        "Only children are embedded in the next step; parents stay as plain text until fetched."
+      ],
+      params: ["parent_size = 500", "child_size = 100", "chunk_type = parent | child"],
+      files: [
+        { path: "app/ingestion/loader.py", symbol: "load_document()" },
+        { path: "app/ingestion/chunker.py", symbol: "create_parent_child_chunks()" }
+      ],
+      snippet: "chunks = create_parent_child_chunks(\n    text,\n    parent_size=500,\n    child_size=100,\n)"
+    },
+
+    "ing-context": {
+      lane: "ingestion",
+      kicker: "Ingestion · Step 2",
+      title: "Contextualize children",
+      tagline: "Groq writes the missing context for every child.",
+      summary: "For each child, <code>contextualize_chunk()</code> sends the parent section and the child to Groq and receives 1-3 sentences explaining the topic, entity, or references needed to understand the child on its own. The parent is the only allowed source of context.",
+      bullets: [
+        "Uses Groq <code>openai/gpt-oss-120b</code> with <code>temperature = 0</code>.",
+        "The prompt forbids new facts and forbids rewriting the child chunk.",
+        "Resolves references like “it” or “they” only when the parent makes them clear.",
+        "An empty response raises <code>ValueError</code>, so ingestion fails instead of embedding incomplete context.",
+        "Cost: one LLM call per child chunk."
+      ],
+      params: ["model = openai/gpt-oss-120b", "temperature = 0", "1 call / child", "1-3 sentences"],
+      files: [
+        { path: "app/ingestion/contextualizer.py", symbol: "contextualize_chunk()" },
+        { path: "app/ingestion/store.py", symbol: "store_document()" }
+      ],
+      snippet: "description = contextualize_chunk(\n    parent_content,\n    child,\n)\ncontextualized = description + \"\\n\\n\" + child"
+    },
+
+    "ing-embed": {
+      lane: "ingestion",
+      kicker: "Ingestion · Step 3",
+      title: "Embed contextualized text",
+      tagline: "The combined context + child becomes a 384-dimensional vector.",
+      summary: "The SentenceTransformer model <code>all-MiniLM-L6-v2</code> encodes <code>contextualized_content</code>, not the isolated child. Parents are deliberately skipped: they are retrieved by id later, not by similarity search.",
+      bullets: [
+        "One embedding per child, generated from description + original child.",
+        "Parents store <code>embedding = NULL</code> and remain plain text.",
+        "384 dimensions must match the <code>VECTOR(384)</code> database column.",
+        "The query is still embedded from the raw user query, using the same model."
+      ],
+      params: ["model = all-MiniLM-L6-v2", "dimensions = 384", "input = contextualized_content"],
+      files: [
+        { path: "app/ingestion/store.py", symbol: "store_document()" },
+        { path: "app/embeddings/embedder.py", symbol: "generate_embedding()" }
+      ],
+      snippet: "embedding = generate_embedding(\n    contextualized_content,\n)\n# shape: (384,)"
+    },
+
+    "ing-store": {
+      lane: "ingestion",
+      kicker: "Ingestion · Step 4",
+      title: "Store parent + child rows",
+      tagline: "PostgreSQL holds original text, contextualized text, and vectors.",
+      summary: "Each parent is inserted first without an embedding or contextualized text. Its children are inserted next with <code>parent_id</code>, the original content, the combined contextualized text, and the embedding of that combined text. Every row from one document shares the same <code>document_id</code>.",
+      bullets: [
+        "Parent row: <code>chunk_type = 'parent'</code>, <code>contextualized_content = NULL</code>, <code>embedding = NULL</code>.",
+        "Child row: original <code>content</code>, combined <code>contextualized_content</code>, embedded vector, <code>parent_id</code> set.",
+        "Metadata carried on every row: <code>source</code>, <code>tenant_id</code>, <code>document_type</code>, <code>created_at</code>.",
+        "The transaction commits once and rolls back entirely on failure.",
+        "Existing rows must be re-ingested because their embeddings lack context."
+      ],
+      params: ["document_id", "parent_id", "chunk_type", "contextualized_content", "tenant_id"],
+      files: [
+        { path: "app/ingestion/store.py", symbol: "store_document()" },
+        { path: "app/db/database.py", symbol: "get_connection()" }
+      ],
+      snippet: "INSERT INTO document_chunks (\n  id, document_id, parent_id, source, chunk_index,\n  chunk_type, content, contextualized_content, embedding,\n  tenant_id, document_type\n)"
+    },
+
+    "ing-index": {
+      lane: "ingestion",
+      kicker: "Ingestion · Step 5",
+      title: "Index & permissions",
+      tagline: "Fast combined full-text search plus SQL-level tenant safety.",
+      summary: "The schema keeps a GIN index over <code>contextualized_content || content</code>, a tenant btree, and indexes on <code>parent_id</code> and <code>chunk_type</code>. Metadata filters are applied in the <code>WHERE</code> clause before ranking, so disallowed rows never enter the candidate set.",
+      bullets: [
+        "Combined GIN index accelerates keyword search over original + contextualized text.",
+        "Tenant index keeps scoped queries fast in the common multi-tenant case.",
+        "Parent and chunk-type indexes make parent fetch and child filtering cheap.",
+        "In production, <code>tenant_id</code> must come from authenticated server-side identity."
+      ],
+      params: ["combined GIN index", "btree tenant_id", "parent_id index", "chunk_type index"],
+      files: [
+        { path: "pgvecor_setup.sql", symbol: "schema + indexes" },
+        { path: "app/retrieval/search/filters.py", symbol: "build_metadata_filters()" }
+      ],
+      snippet: "CREATE INDEX document_chunks_contextualized_fts_idx\nON document_chunks\nUSING GIN (\n  to_tsvector(\n    'english',\n    COALESCE(contextualized_content, '') || ' ' || content\n  )\n);"
+    },
+
+    "q-intake": {
+      lane: "query",
+      kicker: "Query · Step 1",
+      title: "Question intake & rewrite",
+      tagline: "Ambiguous question becomes a standalone retrieval query.",
+      summary: "<code>rewrite_query()</code> uses Groq to resolve pronouns and missing context from conversation history. The rewritten query drives retrieval and reranking; the original question drives the final answer.",
+      bullets: [
+        "One extra LLM call per question, with <code>temperature = 0</code> for repeatability.",
+        "If rewriting returns nothing, the pipeline falls back to the original query.",
+        "The rewriter clarifies intent but never answers the question.",
+        "Both queries are printed in the pipeline logs for transparency."
+      ],
+      params: ["model = openai/gpt-oss-120b", "temperature = 0", "history aware"],
+      files: [
+        { path: "app/rag.py", symbol: "ask()" },
+        { path: "app/retrieval/query_transformer/query_rewriting.py", symbol: "rewrite_query()" }
+      ],
+      snippet: "retrieval_query = rewrite_query(\n    query,\n    conversation_history=history,\n)"
+    },
+
+    "q-retrieve": {
+      lane: "query",
+      kicker: "Query · Step 2",
+      title: "Hybrid child retrieval",
+      tagline: "Contextualized vectors + combined-text keyword search, fused by RRF.",
+      summary: "Vector search (<code>&lt;=&gt;</code> cosine distance) compares the query embedding against contextualized child embeddings. Postgres full-text search matches original + contextualized text. Both branches run over child chunks only, apply identical metadata filters, and return the original content.",
+      bullets: [
+        "Vector branch: query embedding vs contextualized child embeddings, with a threshold and <code>top_k</code>.",
+        "Keyword branch: <code>websearch_to_tsquery</code> + <code>ts_rank_cd</code> over <code>COALESCE(contextualized_content, '') || ' ' || content</code>.",
+        "Both branches return the original <code>content</code>, never <code>contextualized_content</code>.",
+        "RRF: <code>1 / (k + rank)</code> with <code>k = 60</code>; repeated children accumulate score.",
+        "Search is child-only because parent rows have no embeddings.",
+        "The RRF key is the child id, not <code>(source, chunk_index)</code>, so distinct children never collapse."
+      ],
+      params: ["chunk_type = 'child'", "contextualized vectors", "combined FTS", "RRF k = 60"],
+      files: [
+        { path: "app/retrieval/search/vector_search.py", symbol: "vector_search()" },
+        { path: "app/retrieval/search/keyword_search.py", symbol: "keyword_search()" },
+        { path: "app/retrieval/search/hybrid_search.py", symbol: "reciprocal_rank_fusion_many()" },
+        { path: "app/retrieval/search/filters.py", symbol: "build_metadata_filters()" }
+      ],
+      snippet: "# vector: query vs contextualized child embedding\n1 - (embedding <=> query_vector)\n\n# keyword: original + context\nCOALESCE(contextualized_content, '') || ' ' || content\n\n# returns original content\nscore[child_id] += 1 / (60 + rank)"
+    },
+
+    "q-refine": {
+      lane: "query",
+      kicker: "Query · Step 3",
+      title: "Rerank & fetch parents",
+      tagline: "Precise child ordering, then a wider context payload.",
+      summary: "A cross-encoder scores each <code>(query, child)</code> pair and keeps the best <code>top_k</code>. The parents of those children are then fetched, deduplicated in rerank order, and filtered again for permission safety.",
+      bullets: [
+        "The cross-encoder sees query and the original child text together, giving finer relevance than embeddings alone.",
+        "It runs only on the small fused candidate set, never the whole database.",
+        "Contextualized embeddings choose the candidates; original parents still provide the payload.",
+        "Parent ids are deduplicated while preserving reranker order, so one section never repeats.",
+        "Parent fetch re-applies <code>source</code>, <code>tenant_id</code>, and <code>document_type</code> filters.",
+        "Child tuples carry <code>(id, content, source, chunk_index, parent_id, score)</code> until this stage."
+      ],
+      params: ["model = cross-encoder/ms-marco-MiniLM-L-6-v2", "top_k", "parent dedupe"],
+      files: [
+        { path: "app/retrieval/rerank/reranker.py", symbol: "rerank()" },
+        { path: "app/retrieval/parent_retrieval.py", symbol: "fetch_parent_chunks()" }
+      ],
+      snippet: "reranked = rerank(query, results, top_k)\nparents = fetch_parent_chunks(\n    reranked, source, tenant_id, document_type\n)"
+    },
+
+    "q-generate": {
+      lane: "query",
+      kicker: "Query · Step 4",
+      title: "Context, answer & citations",
+      tagline: "Parents go to Groq; citations map back to parents.",
+      summary: "The context builder formats each parent as a numbered <code>[Source N]</code> block. Groq answers using only that context, and the citation resolver expands each cited source with its parent file and parent chunk index.",
+      bullets: [
+        "The prompt forbids outside knowledge and requires <code>[Source N]</code> citations.",
+        "Only original parent sections reach the LLM; contextualized child text is never sent.",
+        "Empty retrieval returns a safe fallback answer instead of calling the LLM.",
+        "Citations resolve to <code>file — Parent Chunk N</code>; full-width brackets from the model are normalized too."
+      ],
+      params: ["model = openai/gpt-oss-120b", "temperature = 0", "[Source N]"],
+      files: [
+        { path: "app/generation/context_builder.py", symbol: "build_context()" },
+        { path: "app/generation/generator.py", symbol: "generate_answer()" },
+        { path: "app/rag.py", symbol: "resolve_citations()" }
+      ],
+      snippet: "[Source 1]\nFile: data/documents/authentication.md\nParent Chunk: 0\n\nContent:\n..."
+    },
+
+    "opt-multi": {
+      lane: "optional",
+      kicker: "Optional · Retrieval",
+      title: "Multi-query retrieval",
+      tagline: "Several phrasings, one fused ranking.",
+      summary: "<code>multi_query_search()</code> asks Groq for variations of the query, runs hybrid search for each, fuses every ranked list with multi-list RRF, then reranks against the original query. It is implemented and smoke-tested but not wired into the active <code>rag.ask</code> flow.",
+      bullets: [
+        "Different phrasings surface different children, improving recall.",
+        "Multi-list RRF keeps agreement across queries dominant.",
+        "Integration is present as commented code in <code>rag.py</code>.",
+        "Cost: one extra LLM call plus N hybrid searches and reranking."
+      ],
+      params: ["num_variations = 3", "multi-list RRF", "opt-in"],
+      files: [
+        { path: "app/retrieval/query_transformer/multi_query_retrieval.py", symbol: "multi_query_search()" }
+      ],
+      snippet: "queries = generate_query_variations(query, 3)\nfused = reciprocal_rank_fusion_many(lists)\nreturn rerank(query, fused, top_k)"
+    },
+
+    "opt-step": {
+      lane: "optional",
+      kicker: "Optional · Retrieval",
+      title: "Step-back prompting",
+      tagline: "Retrieve the principle and the detail together.",
+      summary: "<code>step_back_search()</code> generates a broader conceptual question, retrieves with both the original and the broader query, fuses the two rankings, and reranks against the original. It is implemented and smoke-tested but commented out of the active flow.",
+      bullets: [
+        "The broader question pulls in background or definitional context.",
+        "The original question keeps the final ranking focused.",
+        "Uses the same RRF and cross-encoder as the main pipeline.",
+        "Cost: one extra LLM call plus two hybrid searches."
+      ],
+      params: ["1 broader query", "RRF fusion", "opt-in"],
+      files: [
+        { path: "app/retrieval/query_transformer/step_back_prompting.py", symbol: "step_back_search()" }
+      ],
+      snippet: "broader = generate_step_back_query(query)\nfused = reciprocal_rank_fusion_many([original, broader])\nreturn rerank(query, fused, top_k)"
+    },
+
+    "eval": {
+      lane: "optional",
+      kicker: "Optional · Quality",
+      title: "Evaluation",
+      tagline: "Measure retrieval and generation quality separately.",
+      summary: "The evaluation layer scores whether the right evidence was retrieved and whether the LLM used it correctly. The runner currently uses vector-only child retrieval, so hybrid, rerank, and parent expansion are not yet measured head to head.",
+      bullets: [
+        "Retrieval: Recall@K, Precision@K, MRR, and LLM-judged Context Relevance.",
+        "Generation: Faithfulness and Answer Correctness via LLM judges.",
+        "Metrics live in separate modules under <code>app/evaluation/</code>.",
+        "Contextual retrieval raised vector-only Recall@1 from 66.67% to 100% and MRR@1 from 0.67 to 1.00.",
+        "Next step: compare the full pipeline across accuracy, latency, and token cost."
+      ],
+      params: ["Recall@K", "Precision@K", "MRR", "Context Relevance", "Faithfulness"],
+      files: [
+        { path: "app/evaluation/test_retrieval.py", symbol: "runner" },
+        { path: "app/evaluation/recall.py", symbol: "calculate_recall_at_k()" },
+        { path: "app/evaluation/context_relevance_metric.py", symbol: "calculate_context_relevance()" }
+      ],
+      snippet: "Recall@K · Precision@K · MRR@K\nContext Relevance (LLM judge)\nFaithfulness / Answer Correctness"
+    }
+  };
+
+  const OVERVIEW = `
+    <span class="kicker">Overview</span>
+    <h2>Follow the data</h2>
+    <p class="tagline">Two lanes: how documents become searchable, and how a question becomes a cited answer.</p>
+    <p class="summary">Click any stage card to inspect what it does, the parameters it uses, and the files that implement it. Use <strong>Play tour</strong> to walk the whole pipeline automatically.</p>
+    <div class="detail-block">
+      <h3>The core contract</h3>
+      <ul>
+        <li>Search runs on embedded <strong>contextualized child</strong> chunks.</li>
+        <li>The LLM reads deduplicated <strong>original parent</strong> sections.</li>
+        <li>Original <code>content</code> is stored and returned by both search branches.</li>
+        <li>Every search tuple is <code>(id, content, source, chunk_index, parent_id, score)</code>.</li>
+      </ul>
+    </div>
+    <div class="detail-block">
+      <h3>Active pipeline</h3>
+      <ul>
+        <li>Contextualize (ingestion) → Rewrite → Hybrid search (contextualized children) → RRF → Rerank → Fetch parents → Context → Groq.</li>
+        <li>Multi-query and step-back are available but opt-in.</li>
+      </ul>
+    </div>
+  `;
+
+  const panel = document.getElementById("detail");
+  const tourBtn = document.getElementById("tourBtn");
+  const resetBtn = document.getElementById("resetBtn");
+  const motionToggle = document.getElementById("motionToggle");
+  const progressFill = document.getElementById("progressFill");
+  const nodes = Array.from(document.querySelectorAll("[data-key]"));
+  const keys = nodes.map((node) => node.dataset.key);
+
+  let tourIndex = -1;
+  let timer = null;
+  let playing = false;
+
+  function motionOn() {
+    return motionToggle.checked;
+  }
+
+  function scrollBehavior() {
+    return motionOn() ? "smooth" : "auto";
+  }
+
+  function renderOverview() {
+    panel.dataset.lane = "overview";
+    panel.innerHTML = OVERVIEW;
+  }
+
+  function renderDetail(key) {
+    const stage = STAGES[key];
+
+    if (!stage) {
+      renderOverview();
+      return;
+    }
+
+    const bullets = stage.bullets.map((item) => `<li>${item}</li>`).join("");
+    const chips = stage.params.map((item) => `<span class="chip">${item}</span>`).join("");
+    const files = stage.files
+      .map(
+        (file) => `
+          <div class="file">
+            <code>${file.path}</code>
+            <span>${file.symbol}</span>
+          </div>`
+      )
+      .join("");
+
+    panel.dataset.lane = stage.lane;
+
+    panel.innerHTML = `
+      <span class="kicker">${stage.kicker}</span>
+      <h2>${stage.title}</h2>
+      <p class="tagline">${stage.tagline}</p>
+      <p class="summary">${stage.summary}</p>
+
+      <div class="detail-block">
+        <h3>What happens</h3>
+        <ul>${bullets}</ul>
+      </div>
+
+      <div class="chips">${chips}</div>
+
+      <div class="detail-block">
+        <h3>Implemented in</h3>
+        <div class="files">${files}</div>
+      </div>
+
+      <div class="detail-block">
+        <h3>Snapshot</h3>
+        <pre><code>${stage.snippet}</code></pre>
+      </div>
+    `;
+  }
+
+  function activate(key, options) {
+    const opts = options || {};
+    const node = nodes.find((item) => item.dataset.key === key);
+
+    nodes.forEach((item) => {
+      item.classList.toggle("active", item.dataset.key === key);
+    });
+
+    renderDetail(key);
+
+    if (node && opts.scroll !== false) {
+      node.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+    }
+  }
+
+  function updateProgress(value) {
+    progressFill.style.width = `${Math.round(value * 100)}%`;
+  }
+
+  function stopTour() {
+    playing = false;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    tourBtn.textContent = "Play tour";
+    tourBtn.classList.remove("playing");
+  }
+
+  function stepTour() {
+    tourIndex = (tourIndex + 1) % keys.length;
+    activate(keys[tourIndex]);
+    updateProgress((tourIndex + 1) / keys.length);
+
+    timer = setTimeout(() => {
+      if (playing) {
+        stepTour();
+      }
+    }, 3300);
+  }
+
+  function startTour() {
+    if (playing) {
+      stopTour();
+      return;
+    }
+
+    playing = true;
+    tourBtn.textContent = "Pause tour";
+    tourBtn.classList.add("playing");
+
+    if (tourIndex >= keys.length - 1) {
+      tourIndex = -1;
+    }
+
+    stepTour();
+  }
+
+  function resetAll() {
+    stopTour();
+    tourIndex = -1;
+    nodes.forEach((item) => item.classList.remove("active"));
+    updateProgress(0);
+    renderOverview();
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
+  }
+
+  nodes.forEach((node) => {
+    node.addEventListener("click", () => {
+      stopTour();
+      tourIndex = keys.indexOf(node.dataset.key);
+      updateProgress((tourIndex + 1) / keys.length);
+      activate(node.dataset.key);
+    });
+  });
+
+  tourBtn.addEventListener("click", startTour);
+  resetBtn.addEventListener("click", resetAll);
+
+  motionToggle.addEventListener("change", () => {
+    document.body.classList.toggle("no-motion", !motionToggle.checked);
+  });
+
+  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  motionToggle.checked = !prefersReducedMotion;
+  document.body.classList.toggle("no-motion", prefersReducedMotion);
+
+  renderOverview();
+</script>
+</body>
+</html>

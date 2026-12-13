@@ -35,6 +35,24 @@ ON document_chunks (parent_id);
 CREATE INDEX IF NOT EXISTS document_chunks_chunk_type_idx
 ON document_chunks (chunk_type);
 
+-- Contextual retrieval columns (Lesson 16).
+-- Children store the LLM-written context followed by the original chunk;
+-- embeddings are generated from this contextualized text. Parent rows keep
+-- contextualized_content NULL because they are never embedded.
+ALTER TABLE document_chunks
+ADD COLUMN IF NOT EXISTS contextualized_content TEXT;
+
+-- Keyword search now matches against the original and contextualized text,
+-- so index the same combined expression used by the query.
+CREATE INDEX IF NOT EXISTS document_chunks_contextualized_fts_idx
+ON document_chunks
+USING GIN (
+    to_tsvector(
+        'english',
+        COALESCE(contextualized_content, '') || ' ' || content
+    )
+);
+
 
 \d document_chunks
 SELECT id, content
@@ -51,7 +69,7 @@ ORDER BY embedding <=> %s
 LIMIT 3;
 
 -- For Keyword search, create a GIN index on the content column to speed up full-text search queries.
-CREATE INDEX document_chunks_content_fts_idx
+CREATE INDEX IF NOT EXISTS document_chunks_content_fts_idx
 ON document_chunks
 USING GIN (
     to_tsvector('english', content)
